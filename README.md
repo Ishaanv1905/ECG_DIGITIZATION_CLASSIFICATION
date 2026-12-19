@@ -10,8 +10,8 @@ usually ranked by signal-to-noise ratio (SNR). But a better SNR does not necessa
 diagnosis: a small error in the wrong place may matter more than a large one elsewhere. This
 project measures that link directly.
 
-> **Status: work in progress.** The classifier pipeline is built and tested. Full training results
-> will be added here once the GPU run is complete.
+> **Status: work in progress.** The classifier and the controlled-error study are built and tested.
+> Results will be added here once the classifier's GPU training run is complete.
 
 ## Approach
 
@@ -26,7 +26,7 @@ flowchart LR
 | Stage | Question | Status |
 |---|---|---|
 | 1. Classifier | How well can we diagnose from the original signals? | Built, full training pending |
-| 2. Controlled errors | Which kinds of signal error hurt diagnosis most? | Planned |
+| 2. Controlled errors | Which kinds of signal error hurt diagnosis most? | Built, waits for stage 1 models |
 | 3. Real images | Does the same hold for scans and phone photos? | Planned |
 | 4. Demo | Can it warn that an image is too poor to trust? | Planned |
 
@@ -42,6 +42,25 @@ flowchart LR
   and logistic regression on handcrafted features.
 - **Metrics:** macro AUROC with a 95% confidence interval that resamples patients, plus AUPRC and
   F1. Model selection and thresholds use validation data only.
+
+## How errors are simulated
+
+Stage 2 distorts the clean test ECGs in seven ways, each at several severities, and scores the
+stage 1 models again without retraining them.
+
+| Error | Imitates | Severity |
+|---|---|---|
+| White noise | small, independent tracing errors | SNR 30 to 0 dB |
+| Baseline wander | a baseline traced from a tilted or creased scan | 0.05 to 1 mV drift |
+| Amplitude scale | a misread calibration | gain 0.5 to 1.5 |
+| Lead misalignment | leads placed out of step with each other | random shifts of up to 0.02-0.5 s |
+| Low pass | a low-resolution scan or thick trace | cutoff 40 to 5 Hz |
+| Missing segments | part of a trace lost under a crease or stain | 10% to 75% of each lead |
+| Printout layout | what a standard 3x4 printout shows: 2.5 s per lead, plus a lead II strip | one level |
+
+Each result reports the change in macro AUROC from the clean signals, with a 95% interval from a
+paired patient-level bootstrap, and the SNR of the distorted signals. SNR is the measure
+digitizers are usually ranked by, so this shows whether equal SNR means equal harm to diagnosis.
 
 ## Getting started
 
@@ -65,6 +84,12 @@ Run the full training, ideally on a GPU:
 python -m ecg_fidelity.train_classifier --out results/stage1
 ```
 
+Then measure the effect of each error on the trained models. This runs on a CPU:
+
+```bash
+python -m ecg_fidelity.robustness --stage1 results/stage1 --out results/stage2
+```
+
 The data is downloaded automatically on the first run. To train on a free GPU instead, import
 [`notebooks/01_train_classifier_kaggle.ipynb`](notebooks/01_train_classifier_kaggle.ipynb) into
 Kaggle. It contains all the code it needs.
@@ -79,6 +104,8 @@ src/ecg_fidelity/
   model.py              1D residual network
   training.py           training loop and windowed inference
   train_classifier.py   command-line entry point for stage 1
+  perturbations.py      controlled digitization errors and SNR
+  robustness.py         command-line entry point for stage 2
 scripts/
   build_kaggle_notebook.py   packs the package into the Kaggle notebook
 notebooks/              generated Kaggle notebook
