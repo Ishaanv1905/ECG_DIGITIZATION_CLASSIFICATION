@@ -48,14 +48,8 @@ def best_f1_thresholds(y_true: np.ndarray, y_prob: np.ndarray) -> np.ndarray:
     return thresholds
 
 
-def bootstrap_macro_auroc(
-    y_true: np.ndarray,
-    y_prob: np.ndarray,
-    patient_ids: np.ndarray,
-    n_resamples: int = 1000,
-    seed: int = 0,
-) -> tuple[float, float]:
-    """95% interval for macro AUROC, resampling patients rather than ECGs.
+def _patient_resamples(patient_ids: np.ndarray, n_resamples: int, seed: int):
+    """Yield row indices for bootstrap samples drawn by patient rather than by ECG.
 
     ECGs from one patient are correlated, so resampling ECGs would understate uncertainty.
     """
@@ -64,12 +58,47 @@ def bootstrap_macro_auroc(
     rows_by_patient = np.split(
         np.argsort(patient_index, kind="stable"), np.cumsum(np.bincount(patient_index))[:-1]
     )
-    scores = []
     for _ in range(n_resamples):
         chosen = rng.integers(len(rows_by_patient), size=len(rows_by_patient))
-        rows = np.concatenate([rows_by_patient[i] for i in chosen])
-        scores.append(macro_auroc(y_true[rows], y_prob[rows]))
+        yield np.concatenate([rows_by_patient[i] for i in chosen])
+
+
+def bootstrap_macro_auroc(
+    y_true: np.ndarray,
+    y_prob: np.ndarray,
+    patient_ids: np.ndarray,
+    n_resamples: int = 1000,
+    seed: int = 0,
+) -> tuple[float, float]:
+    """95% interval for macro AUROC, resampling patients rather than ECGs."""
+    scores = [
+        macro_auroc(y_true[rows], y_prob[rows])
+        for rows in _patient_resamples(patient_ids, n_resamples, seed)
+    ]
     low, high = np.nanpercentile(scores, [2.5, 97.5])
+    return float(low), float(high)
+
+
+def bootstrap_macro_auroc_change(
+    y_true: np.ndarray,
+    y_prob_reference: np.ndarray,
+    y_prob_new: np.ndarray,
+    patient_ids: np.ndarray,
+    n_resamples: int = 1000,
+    seed: int = 0,
+) -> tuple[float, float]:
+    """95% interval for the change in macro AUROC from reference to new predictions.
+
+    Both are scored on the same resampled patients each time. That pairing cancels the
+    variation due to which patients happen to be in the test set, so a small but consistent
+    drop is detected where two separate intervals would simply overlap.
+    """
+    changes = [
+        macro_auroc(y_true[rows], y_prob_new[rows])
+        - macro_auroc(y_true[rows], y_prob_reference[rows])
+        for rows in _patient_resamples(patient_ids, n_resamples, seed)
+    ]
+    low, high = np.nanpercentile(changes, [2.5, 97.5])
     return float(low), float(high)
 
 

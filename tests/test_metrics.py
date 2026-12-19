@@ -6,6 +6,7 @@ from ecg_fidelity.metrics import (
     auroc_per_class,
     best_f1_thresholds,
     bootstrap_macro_auroc,
+    bootstrap_macro_auroc_change,
     evaluate,
     macro_auroc,
 )
@@ -59,3 +60,17 @@ def test_ecg_with_no_confident_class_is_not_assigned_to_one():
     y, _ = noisy_predictions()
     scores = evaluate(y, np.full_like(y, 0.1), np.arange(len(y)), np.full(5, 0.5))
     assert all(c["f1"] == 0 for c in scores["per_class"].values())
+
+
+def test_paired_change_interval_detects_a_small_consistent_drop():
+    y, p = noisy_predictions(n=600)
+    patients = np.arange(len(y))
+    assert bootstrap_macro_auroc_change(y, p, p, patients, n_resamples=200) == (0.0, 0.0)
+    worse = np.clip(p + np.random.default_rng(1).normal(0, 0.1, p.shape), 0, 1)
+    low, high = bootstrap_macro_auroc_change(y, p, worse, patients, n_resamples=200)
+    assert low < high < 0
+    # The unpaired intervals overlap, so only the paired comparison shows the drop is real.
+    assert (
+        bootstrap_macro_auroc(y, worse, patients, 200)[1]
+        > bootstrap_macro_auroc(y, p, patients, 200)[0]
+    )
