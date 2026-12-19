@@ -11,6 +11,7 @@ license = { file = "LICENSE" }
 authors = [{ name = "Ishaan Verma" }]
 requires-python = ">=3.11"
 dependencies = [
+    "matplotlib>=3.8",
     "numpy>=1.26",
     "pandas>=2.1",
     "scikit-learn>=1.4",
