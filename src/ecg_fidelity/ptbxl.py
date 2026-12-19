@@ -17,6 +17,8 @@ import pandas as pd
 
 log = logging.getLogger(__name__)
 
+# PhysioNet's open-data mirror of https://physionet.org/content/ptb-xl/1.0.3/ on AWS S3.
+# It serves individual files only: opening this folder URL in a browser shows NoSuchKey.
 BASE_URL = "https://physionet-open.s3.amazonaws.com/ptb-xl/1.0.3/"
 SUPERCLASSES = ("NORM", "MI", "STTC", "CD", "HYP")
 LEADS = ("I", "II", "III", "AVR", "AVL", "AVF", "V1", "V2", "V3", "V4", "V5", "V6")
