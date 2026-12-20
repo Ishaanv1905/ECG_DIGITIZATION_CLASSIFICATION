@@ -10,8 +10,8 @@ usually ranked by signal-to-noise ratio (SNR). But a better SNR does not necessa
 diagnosis: a small error in the wrong place may matter more than a large one elsewhere. This
 project measures that link directly.
 
-> **Status: work in progress.** The classifier is trained and evaluated (results below). The
-> controlled-error study is built and its results will follow.
+> **Status: work in progress.** Stages 1 and 2 are complete (results below). Stage 3, on real ECG
+> images, is next.
 
 ## Approach
 
@@ -26,7 +26,7 @@ flowchart LR
 | Stage | Question | Status |
 |---|---|---|
 | 1. Classifier | How well can we diagnose from the original signals? | Done |
-| 2. Controlled errors | Which kinds of signal error hurt diagnosis most? | Built, results pending |
+| 2. Controlled errors | Which kinds of signal error hurt diagnosis most? | Done |
 | 3. Real images | Does the same hold for scans and phone photos? | Planned |
 | 4. Demo | Can it warn that an image is too poor to trust? | Planned |
 
@@ -82,6 +82,47 @@ Each result reports the change in macro AUROC from the clean signals, with a 95%
 paired patient-level bootstrap, and the SNR of the distorted signals. SNR is the measure
 digitizers are usually ranked by, so this shows whether equal SNR means equal harm to diagnosis.
 
+## Stage 2 results
+
+All 2,158 test ECGs, the stage 1 ensemble (clean macro AUROC 0.935), and 1,000 paired bootstrap
+resamples per condition.
+
+![Macro AUROC under each error](docs/figures/stage2_auroc_by_family.png)
+
+| Error | Mild | Severe |
+|---|---|---|
+| Lead misalignment | 0.02 s: 0.871 | 0.5 s: 0.598 |
+| Low pass | 20 Hz: 0.926 | 5 Hz: 0.646 |
+| Printout layout | | 0.768 |
+| Amplitude scale | gain 0.9: 0.932 | gain 0.5: 0.860 |
+| Missing segments | 10%: 0.932 | 75%: 0.857 |
+| Baseline wander | 0.05 mV: 0.934 | 1 mV: 0.889 |
+| White noise | 30 dB: 0.935 | 0 dB: 0.908 |
+
+**SNR is a poor predictor of diagnostic harm.** At an SNR of about 6 dB, losing a quarter of each
+lead lowers macro AUROC by 0.011, halving the gain by 0.074 and a 10 Hz low pass by 0.172. Baseline
+wander at -13 dB costs 0.046, less than lead shifts of at most 0.02 s at +2.4 dB (0.064).
+
+![Change in macro AUROC against SNR](docs/figures/stage2_auroc_change_vs_snr.png)
+
+- **Timing between leads matters most.** Random shifts of at most two samples (0.02 s) already
+  cost 0.064, and 0.05 s costs 0.143.
+- **Detail below about 15-20 Hz is essential.** A 20 Hz low pass costs 0.009, but 10 Hz costs
+  0.172.
+- **Shrinking voltages mostly breaks hypertrophy.** At gain 0.5, hypertrophy AUROC falls from 0.910
+  to 0.694 while the other classes lose at most 0.053. Enlarging hurts less: gain 1.25 costs 0.004
+  against 0.014 for gain 0.75.
+- **A standard printout loses a lot even when traced perfectly.** Keeping only what a 3x4 layout
+  shows lowers macro AUROC to 0.768. Part of this may be the model never having seen blanked
+  signals in training, rather than lost information.
+- **Thresholds suffer more than ranking.** With stage 1's validation thresholds kept, macro F1
+  falls from 0.758 to 0.638 at 0 dB white noise, while macro AUROC falls only 0.027.
+- **Noise and slow drift are tolerated well.** White noise at 10 dB SNR costs 0.003.
+
+All three seeds behave alike. Six of the 33 conditions, all at the mildest severities, show no
+detectable change; the other 27 have a 95% interval that excludes zero. These are single, synthetic errors applied to a model that never saw them during
+training. Real digitizers make several errors at once, which stage 3 tests.
+
 ## Getting started
 
 Requires Python 3.11 or newer.
@@ -129,6 +170,7 @@ src/ecg_fidelity/
 scripts/
   build_kaggle_notebook.py   packs the package into the Kaggle notebook
 notebooks/              generated Kaggle notebook
+docs/figures/           result figures shown in this README
 tests/                  unit tests, no dataset needed
 ```
 
