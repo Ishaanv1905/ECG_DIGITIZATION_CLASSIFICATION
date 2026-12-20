@@ -27,7 +27,7 @@ flowchart LR
 |---|---|---|
 | 1. Classifier | How well can we diagnose from the original signals? | Done |
 | 2. Controlled errors | Which kinds of signal error hurt diagnosis most? | Done |
-| 3. Real images | Does the same hold for scans and phone photos? | Planned |
+| 3. Real images | Does the same hold for scans and phone photos? | In progress |
 | 4. Demo | Can it warn that an image is too poor to trust? | Planned |
 
 ## How the classifier is evaluated
@@ -167,9 +167,11 @@ src/ecg_fidelity/
   train_classifier.py   command-line entry point for stage 1
   perturbations.py      controlled digitization errors and SNR
   robustness.py         command-line entry point for stage 2
+  competition.py        Kaggle competition data and matching it to PTB-XL
+  match_competition.py  command-line entry point for stage 3, step 1
 scripts/
-  build_kaggle_notebook.py   packs the package into the Kaggle notebook
-notebooks/              generated Kaggle notebook
+  build_kaggle_notebook.py   packs the package into the Kaggle notebooks
+notebooks/              generated Kaggle notebooks
 docs/figures/           result figures shown in this README
 tests/                  unit tests, no dataset needed
 ```
@@ -192,3 +194,7 @@ from a single data source, so results may not carry over to other hospitals or d
 Code is released under the [MIT License](LICENSE). PTB-XL is by Wagner et al., published on
 PhysioNet under CC BY 4.0, and is downloaded rather than included here. The evaluation setup follows
 [Strodthoff et al., "Deep Learning for ECG Analysis: Benchmarks and Insights from PTB-XL"](https://arxiv.org/abs/2004.13701).
+Stage 3 uses the images of the Kaggle competition
+[PhysioNet - Digitization of ECG Images](https://www.kaggle.com/competitions/physionet-ecg-image-digitization)
+(CC BY 4.0). Its rules do not allow redistributing the data, so no competition images or signals
+are included here; the notebooks read them inside Kaggle.
