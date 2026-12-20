@@ -11,3 +11,4 @@ results/
 *.pt
 *.npy
 *.npz
+*.zip

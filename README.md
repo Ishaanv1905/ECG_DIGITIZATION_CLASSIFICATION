@@ -10,8 +10,8 @@ usually ranked by signal-to-noise ratio (SNR). But a better SNR does not necessa
 diagnosis: a small error in the wrong place may matter more than a large one elsewhere. This
 project measures that link directly.
 
-> **Status: work in progress.** The classifier and the controlled-error study are built and tested.
-> Results will be added here once the classifier's GPU training run is complete.
+> **Status: work in progress.** The classifier is trained and evaluated (results below). The
+> controlled-error study is built and its results will follow.
 
 ## Approach
 
@@ -25,8 +25,8 @@ flowchart LR
 
 | Stage | Question | Status |
 |---|---|---|
-| 1. Classifier | How well can we diagnose from the original signals? | Built, full training pending |
-| 2. Controlled errors | Which kinds of signal error hurt diagnosis most? | Built, waits for stage 1 models |
+| 1. Classifier | How well can we diagnose from the original signals? | Done |
+| 2. Controlled errors | Which kinds of signal error hurt diagnosis most? | Built, results pending |
 | 3. Real images | Does the same hold for scans and phone photos? | Planned |
 | 4. Demo | Can it warn that an image is too poor to trust? | Planned |
 
@@ -42,6 +42,26 @@ flowchart LR
   and logistic regression on handcrafted features.
 - **Metrics:** macro AUROC with a 95% confidence interval that resamples patients, plus AUPRC and
   F1. Model selection and thresholds use validation data only.
+
+## Stage 1 results
+
+Test split: 2,158 ECGs from patients never seen in training. Brackets give a 95% confidence
+interval from resampling patients.
+
+| Model | Macro AUROC | Macro AUPRC | Macro F1 |
+|---|---|---|---|
+| Prevalence (no skill) | 0.500 | 0.259 | 0.401 |
+| Logistic regression on handcrafted features | 0.864 (0.853-0.874) | 0.698 | 0.663 |
+| ResNet, single model (mean of 3 seeds) | 0.930 (seed std 0.0004) | 0.830 | 0.754 |
+| ResNet, ensemble of the 3 seeds | **0.935 (0.927-0.941)** | 0.839 | 0.758 |
+
+Per-class AUROC of the ensemble: normal 0.954, myocardial infarction 0.938, ST/T change 0.941,
+conduction disturbance 0.930, hypertrophy 0.910. Hypertrophy is the hardest class and the rarest
+(262 test ECGs).
+
+For reference, Strodthoff et al. report 0.930 for a comparable 1D ResNet on the same task and
+splits. Training took 17 minutes for all three seeds on one NVIDIA T4 GPU (Kaggle). Every seed
+reached its best validation score between epochs 17 and 24 of 30.
 
 ## How errors are simulated
 
