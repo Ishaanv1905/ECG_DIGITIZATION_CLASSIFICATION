@@ -10,8 +10,8 @@ usually ranked by signal-to-noise ratio (SNR). But a better SNR does not necessa
 diagnosis: a small error in the wrong place may matter more than a large one elsewhere. This
 project measures that link directly.
 
-> **Status: work in progress.** Stages 1 and 2 are complete (results below). Stage 3, on real ECG
-> images, is next.
+> **Status: work in progress.** Stages 1 and 2 are complete. Stage 3, on real ECG images, is under
+> way; its first results are below.
 
 ## Approach
 
@@ -122,6 +122,42 @@ wander at -13 dB costs 0.046, less than lead shifts of at most 0.02 s at +2.4 dB
 All three seeds behave alike. Six of the 33 conditions, all at the mildest severities, show no
 detectable change; the other 27 have a 95% interval that excludes zero. These are single, synthetic errors applied to a model that never saw them during
 training. Real digitizers make several errors at once, which stage 3 tests.
+
+## Stage 3 so far: what a printout keeps
+
+Stage 3 uses the 977 ECGs of the Kaggle competition below, each printed in the standard 3x4
+layout and photographed or scanned nine ways. Every competition ECG was traced back to its PTB-XL
+record by signal correlation: 885 match with a correlation of at least 0.95 (median 0.990, while
+the next-best record has a median of 0.41), and 865 of those have a diagnosis. The competition's
+own signals confirm the layout: each lead covers only its 2.5 s column, and lead II the full 10 s.
+
+Before any image is digitized, the classifier was retrained without all 968 patients whose ECGs
+appear in the competition, leaving 16,064 training ECGs (6% fewer). A second, layout-aware model
+was trained the same way but only ever shown the 2.5 s of each lead that a printout keeps. Both
+are scored on the PTB-XL test split (2,006 ECGs after the exclusion) and on the original signals
+of the 865 competition ECGs, which is the best a perfect digitizer could reach. All results are
+ensembles of three seeds.
+
+| Model and input | Test split | Competition ECGs |
+|---|---|---|
+| Plain model, full 10 s signal | 0.935 (0.928-0.942) | 0.941 (0.932-0.950) |
+| Plain model, printout with the rest blanked | 0.755 (0.740-0.770) | 0.773 (0.752-0.794) |
+| Plain model, the printed 2.5 s per lead | 0.701 (0.687-0.715) | 0.724 (0.704-0.744) |
+| **Layout-aware model, the printed 2.5 s per lead** | **0.925 (0.917-0.932)** | **0.928 (0.917-0.939)** |
+
+- **The printout loss in stage 2 came from the model, not from missing information.** Trained on
+  what a printout shows, the model loses only 0.010 macro AUROC against the full signal on the
+  test split (paired 95% interval -0.013 to -0.007), and 0.013 on the competition ECGs. Against
+  the plain model reading the blanked printout, that is a gain of 0.170 (0.156 to 0.185).
+- **The loss is spread evenly.** Per-class AUROC of the layout-aware model on the test split is
+  at most 0.015 below the full-signal model for every class: normal 0.948, myocardial infarction
+  0.925, ST/T change 0.933, conduction disturbance 0.917, hypertrophy 0.901.
+- **An unprepared model is also unstable.** On the blanked printout the three plain seeds range
+  from 0.679 to 0.781, while the layout-aware seeds lie within 0.002 of each other.
+
+The layout-aware model reached its best validation score in epochs 28 to 30 of 30, so longer
+training might narrow the remaining gap. The next step digitizes the competition images and feeds
+the traced signals to these models.
 
 ## Getting started
 
