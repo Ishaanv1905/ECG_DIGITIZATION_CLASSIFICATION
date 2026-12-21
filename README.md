@@ -169,6 +169,7 @@ src/ecg_fidelity/
   robustness.py         command-line entry point for stage 2
   competition.py        Kaggle competition data and matching it to PTB-XL
   match_competition.py  command-line entry point for stage 3, step 1
+  train_printout_models.py  stage 3, step 2: retraining without competition patients
 scripts/
   build_kaggle_notebook.py   packs the package into the Kaggle notebooks
 notebooks/              generated Kaggle notebooks
