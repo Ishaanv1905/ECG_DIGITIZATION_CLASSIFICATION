@@ -77,3 +77,17 @@ def test_printout_layout_keeps_each_lead_in_its_own_column():
     assert (visible["I"].min(), visible["I"].max()) == (0, 249)
     assert (visible["AVL"].min(), visible["AVL"].max()) == (250, 499)
     assert (visible["V6"].min(), visible["V6"].max()) == (750, 999)
+
+
+def test_printed_view_keeps_the_printed_window_of_each_lead():
+    # Each sample holds its time index plus one, so zero means "not shown".
+    x = np.arange(1, 1001, dtype=np.float32) * np.ones((2, 12, 1), dtype=np.float32)
+    out = P.printed_view(x)
+    assert out.shape == (2, 12, 250)
+    first = {lead: int(out[0, i, 0]) - 1 for i, lead in enumerate(LEADS)}
+    assert [first[lead] for lead in ("I", "II", "AVR", "V2", "V6")] == [0, 0, 250, 500, 750]
+    np.testing.assert_array_equal(np.diff(out, axis=2), 1)
+    shown = P.printout_layout(x, 4, np.random.default_rng(0))
+    for i, lead in enumerate(LEADS):
+        if lead != "II":
+            np.testing.assert_array_equal(out[:, i], shown[:, i][shown[:, i] != 0].reshape(2, -1))

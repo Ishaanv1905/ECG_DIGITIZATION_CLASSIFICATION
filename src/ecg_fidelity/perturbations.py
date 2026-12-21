@@ -106,6 +106,21 @@ def printout_layout(x: np.ndarray, columns: float, rng: np.random.Generator) -> 
     return out
 
 
+def printed_view(x: np.ndarray, columns: int = 4) -> np.ndarray:
+    """Cut each lead down to the 2.5 s it shows on a 3x4 printout, shaped (ECGs, leads, width).
+
+    Leads from different columns come from different moments, so the result is no longer one
+    synchronised recording, but every lead keeps its own shape. Lead II uses its first-column
+    segment like the others; the rest of its rhythm strip is left out.
+    """
+    width = x.shape[2] // columns
+    out = np.empty((*x.shape[:2], width), dtype=x.dtype)
+    for lead_index, lead in enumerate(LEADS):
+        start = PRINTOUT_COLUMNS[lead] * width
+        out[:, lead_index] = x[:, lead_index, start : start + width]
+    return out
+
+
 Perturbation = Callable[[np.ndarray, float, np.random.Generator], np.ndarray]
 
 # Family -> (function, severities from mild to severe, what the severity number means).

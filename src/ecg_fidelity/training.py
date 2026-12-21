@@ -3,6 +3,7 @@
 import copy
 import logging
 import random
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
@@ -11,6 +12,8 @@ from torch import nn
 
 from .metrics import macro_auroc
 from .model import ResNet1d
+from .perturbations import PRINTOUT_COLUMNS
+from .ptbxl import LEADS
 
 log = logging.getLogger(__name__)
 
@@ -39,6 +42,27 @@ def random_crops(x: torch.Tensor, length: int, generator: torch.Generator) -> to
     return x.gather(2, index.to(x.device)[:, None, :].expand(-1, x.shape[1], -1))
 
 
+def random_printed_views(
+    x: torch.Tensor, length: int, jitter: int, generator: torch.Generator
+) -> torch.Tensor:
+    """Cut each lead to one window in the style of a 3x4 printout, for training.
+
+    Leads of one printout column share a window, as on paper. Each column's window starts
+    near its printed position, moved by up to ``jitter`` samples, so the model sees varied
+    windows instead of the same four every epoch. With no jitter this is ``printed_view``.
+    """
+    batch, _, samples = x.shape
+    columns = torch.tensor([PRINTOUT_COLUMNS[lead] for lead in LEADS])
+    n_columns = int(columns.max()) + 1
+    shift = torch.randint(-jitter, jitter + 1, (batch, n_columns), generator=generator)
+    starts = (torch.arange(n_columns) * length + shift).clamp(0, samples - length)
+    index = starts[:, columns, None] + torch.arange(length)
+    return x.gather(2, index.to(x.device))
+
+
+Augment = Callable[[torch.Tensor, torch.Generator], torch.Tensor]
+
+
 @torch.no_grad()
 def predict(model: nn.Module, signals: np.ndarray, crop: int, batch_size: int = 512) -> np.ndarray:
     """Return class probabilities averaged over half-overlapping windows."""
@@ -62,8 +86,19 @@ def fit(
     config: TrainConfig,
     seed: int,
     device: str,
+    augment: Augment | None = None,
 ) -> tuple[ResNet1d, list[dict]]:
-    """Train one model and return it as it was at its best validation epoch."""
+    """Train one model and return it as it was at its best validation epoch.
+
+    ``augment`` turns a batch of training ECGs into model inputs; by default each ECG is cut
+    to a random window of ``config.crop`` samples. ``x_val`` is given in the form the model
+    will see at test time.
+    """
+    if augment is None:
+
+        def augment(batch: torch.Tensor, generator: torch.Generator) -> torch.Tensor:
+            return random_crops(batch, config.crop, generator)
+
     seed_everything(seed)
     generator = torch.Generator().manual_seed(seed)
     model = ResNet1d(
@@ -92,7 +127,7 @@ def fit(
         total_loss = 0.0
         for step in range(steps):
             rows = order[step * config.batch_size : (step + 1) * config.batch_size]
-            loss = loss_fn(model(random_crops(x[rows], config.crop, generator)), y[rows])
+            loss = loss_fn(model(augment(x[rows], generator)), y[rows])
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             optimizer.step()

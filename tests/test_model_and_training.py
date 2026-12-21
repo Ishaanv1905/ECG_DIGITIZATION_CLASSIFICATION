@@ -4,7 +4,15 @@ import torch
 
 from ecg_fidelity.metrics import macro_auroc
 from ecg_fidelity.model import ResNet1d
-from ecg_fidelity.training import TrainConfig, fit, predict, random_crops
+from ecg_fidelity.perturbations import printed_view
+from ecg_fidelity.ptbxl import LEADS
+from ecg_fidelity.training import (
+    TrainConfig,
+    fit,
+    predict,
+    random_crops,
+    random_printed_views,
+)
 
 
 def toy_dataset(n, seed):
@@ -58,3 +66,37 @@ def test_saved_weights_include_input_scaling():
     restored.load_state_dict(state)
     assert restored.mean.item() == pytest.approx(0.1)
     assert restored.std.item() == pytest.approx(0.5)
+
+
+def test_random_printed_views_without_jitter_match_the_printed_view():
+    x = np.random.default_rng(0).normal(size=(3, 12, 1000)).astype(np.float32)
+    views = random_printed_views(torch.from_numpy(x), 250, 0, torch.Generator().manual_seed(0))
+    np.testing.assert_array_equal(views.numpy(), printed_view(x))
+
+
+def test_random_printed_views_move_whole_columns_and_stay_in_range():
+    x = torch.arange(1000.0).repeat(64, 12, 1)
+    views = random_printed_views(x, 250, 125, torch.Generator().manual_seed(0))
+    starts = views[:, :, 0]
+    assert views.shape == (64, 12, 250)
+    assert torch.equal(views.diff(dim=2), torch.ones(64, 12, 249))
+    assert starts.min() >= 0 and starts.max() <= 750
+    columns = [[LEADS.index(lead) for lead in group] for group in (("I", "II", "III"),
+               ("AVR", "AVL", "AVF"), ("V1", "V2", "V3"), ("V4", "V5", "V6"))]  # fmt: skip
+    for c, rows in enumerate(columns):
+        assert (starts[:, rows] == starts[:, rows[:1]]).all()
+        assert (starts[:, rows[0]] - 250 * c).abs().max() <= 125
+    assert starts[:, 0].unique().numel() > 1
+
+
+def test_training_accepts_a_custom_input_view():
+    x, y = toy_dataset(128, seed=0)
+    x_val, y_val = toy_dataset(64, seed=1)
+    config = TrainConfig(epochs=2, batch_size=32, crop=250)
+
+    def views(batch, generator):
+        return random_printed_views(batch, 75, 10, generator)
+
+    model, history = fit(x, y, x_val[:, :, :75], y_val, config, seed=0, device="cpu", augment=views)
+    assert len(history) == 2
+    assert predict(model, x_val[:, :, :75], crop=75).shape == (64, 2)
