@@ -64,9 +64,19 @@ def read_competition_signals(train_dir: Path, table: pd.DataFrame) -> tuple[np.n
         [competition.to_100hz(s, fs) for s, fs in zip(raw, table["fs"], strict=True)]
     )
     recorded = np.array([(~np.isnan(s)).mean(axis=1) for s in raw])
+    # Where each lead's recorded stretch begins, to check it is the standard printout column.
+    first = np.array(
+        [
+            [np.argmax(~np.isnan(lead)) / fs for lead in s]
+            for s, fs in zip(raw, table["fs"], strict=True)
+        ]
+    )
     summary = {
         "recorded_fraction_by_lead_median": dict(
             zip(ptbxl.LEADS, np.median(recorded, axis=0).round(3).tolist(), strict=True)
+        ),
+        "recorded_start_s_by_lead_median": dict(
+            zip(ptbxl.LEADS, np.median(first, axis=0).round(2).tolist(), strict=True)
         ),
         "samples_per_lead": sorted({s.shape[1] for s in raw})[:10],
     }
