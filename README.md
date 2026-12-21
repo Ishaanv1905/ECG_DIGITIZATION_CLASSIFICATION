@@ -206,6 +206,8 @@ src/ecg_fidelity/
   competition.py        Kaggle competition data and matching it to PTB-XL
   match_competition.py  command-line entry point for stage 3, step 1
   train_printout_models.py  stage 3, step 2: retraining without competition patients
+  digitization.py       placing traced leads on the time grid, and their SNR
+  digitize_competition.py   stage 3, step 3: running ECG-Digitiser on the competition images
 scripts/
   build_kaggle_notebook.py   packs the package into the Kaggle notebooks
 notebooks/              generated Kaggle notebooks
@@ -234,4 +236,6 @@ PhysioNet under CC BY 4.0, and is downloaded rather than included here. The eval
 Stage 3 uses the images of the Kaggle competition
 [PhysioNet - Digitization of ECG Images](https://www.kaggle.com/competitions/physionet-ecg-image-digitization)
 (CC BY 4.0). Its rules do not allow redistributing the data, so no competition images or signals
-are included here; the notebooks read them inside Kaggle.
+are included here; the notebooks read them inside Kaggle. The images are digitized with
+[ECG-Digitiser](https://github.com/felixkrones/ECG-Digitiser) by Krones et al. (BSD 2-Clause),
+the winner of the PhysioNet Challenge 2024, which the notebook installs at a fixed commit.
