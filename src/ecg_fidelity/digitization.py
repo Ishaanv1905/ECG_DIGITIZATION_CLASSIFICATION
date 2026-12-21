@@ -6,6 +6,8 @@ time grid at its printed position, cut the printed view the layout-aware model r
 measure how close the traces are to the true signal.
 """
 
+import warnings
+
 import numpy as np
 
 from .competition import to_100hz
@@ -44,6 +46,19 @@ def place_traces(traces: dict[str, np.ndarray | None], fs: int) -> np.ndarray:
 def digitized_printed_view(placed: np.ndarray) -> np.ndarray:
     """The printed 2.5 s of each lead, as the layout-aware model reads it. Gaps become 0 mV."""
     return printed_view(np.nan_to_num(placed)[None])[0]
+
+
+def remove_baseline(x: np.ndarray) -> np.ndarray:
+    """Subtract each lead's median over the samples it has, along the last axis.
+
+    A digitizer often places a trace at the wrong height, which adds a constant to the whole
+    lead. The median of an ECG lead sits close to its isoelectric line, so removing it undoes
+    most of that offset without touching the waveform. Missing (NaN) samples stay missing.
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # leads with no samples at all
+        median = np.nanmedian(x, axis=-1, keepdims=True)
+    return x - np.nan_to_num(median)
 
 
 def lead_snr(truth: np.ndarray, digitized: np.ndarray, centre: bool = False) -> np.ndarray:
