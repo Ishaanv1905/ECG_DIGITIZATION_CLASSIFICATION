@@ -105,7 +105,7 @@ class EcgDigitiser:
         for i, path in enumerate(paths):
             try:
                 prepared[i], results[i] = self.prepare(path)
-                write_png(prepared[i], str(inputs / f"img{i:05d}_0000.png"))
+                write_png(prepared[i], str(inputs / f"img{i:05d}_0000.png"), compression_level=1)
             except Exception as error:  # one bad image must not stop the run
                 results[i]["error"] = f"prepare: {type(error).__name__}: {error}"
                 prepared.pop(i, None)
@@ -174,6 +174,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--max-side", type=int, default=2200, help="shrink larger images to this; 0 keeps all"
     )
     parser.add_argument("--device", default="cuda")
+    parser.add_argument("--parts", type=int, default=1, help="split the ECGs into this many parts")
+    parser.add_argument("--part", type=int, default=0, help="which part to digitize, from 0")
+    parser.add_argument(
+        "--merge", type=Path, nargs="+", help="combine the outputs of finished parts into --out"
+    )
     return parser.parse_args(argv)
 
 
@@ -194,10 +199,50 @@ def save(out: Path, rows: list[dict], arrays: dict[str, list]) -> pd.DataFrame:
         out / "digitized.npz",
         printed=np.stack(arrays["printed"]).astype(np.float32),
         placed=np.stack(arrays["placed"]).astype(np.float16),
-        snr_db=np.stack(arrays["snr"]).astype(np.float32),
-        snr_db_centred=np.stack(arrays["snr_centred"]).astype(np.float32),
+        snr_db=np.stack(arrays["snr_db"]).astype(np.float32),
+        snr_db_centred=np.stack(arrays["snr_db_centred"]).astype(np.float32),
     )
     return images
+
+
+def describe(images: pd.DataFrame, settings: dict, seconds: dict, ecgs: int, runtime: float):
+    return {
+        "digitiser": settings,
+        "seconds_by_step": {name: round(value) for name, value in seconds.items()},
+        "ecgs": ecgs,
+        "images": len(images),
+        "failed": int(images["failed"].sum()),
+        "errors": images.loc[images["failed"], "error"].value_counts().head(10).to_dict(),
+        "by_type": summarise(images),
+        "runtime_seconds": round(runtime),
+    }
+
+
+def merge(parts: list[Path], out: Path) -> dict:
+    """Combine the outputs of runs that each digitized one part of the ECGs."""
+    out.mkdir(parents=True, exist_ok=True)
+    images = pd.concat(
+        [pd.read_csv(part / "images.csv", dtype={"type": str}) for part in parts],
+        ignore_index=True,
+    )
+    loaded = [np.load(part / "digitized.npz") for part in parts]
+    arrays = {key: np.concatenate([data[key] for data in loaded]) for key in loaded[0].files}
+    images.to_csv(out / "images.csv", index=False)
+    np.savez_compressed(out / "digitized.npz", **arrays)
+    summaries = [json.loads((part / "summary.json").read_text()) for part in parts]
+    seconds = {
+        step: sum(s["seconds_by_step"].get(step, 0) for s in summaries)
+        for step in summaries[0]["seconds_by_step"]
+    }
+    summary = describe(
+        images,
+        summaries[0]["digitiser"] | {"parts": len(parts)},
+        seconds,
+        sum(s["ecgs"] for s in summaries),
+        max(s["runtime_seconds"] for s in summaries),
+    )
+    (out / "summary.json").write_text(json.dumps(summary, indent=2))
+    return summary
 
 
 def summarise(images: pd.DataFrame) -> dict:
@@ -220,13 +265,15 @@ def summarise(images: pd.DataFrame) -> dict:
 def main(argv: list[str] | None = None, digitiser=None) -> dict:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
     args = parse_args(argv)
+    if args.merge:
+        return merge(args.merge, args.out)
     args.out.mkdir(parents=True, exist_ok=True)
     started = time.time()
 
     root = args.competition_dir or competition.find_competition_dir()
     table = pd.read_csv(root / "train.csv", index_col="id")
     matches = pd.read_csv(args.matches) if args.matches else None
-    ecgs = select_ecgs(table, matches, args.limit)
+    ecgs = select_ecgs(table, matches, args.limit).iloc[args.part :: args.parts]
     jobs = [
         (ecg, path.stem.rsplit("-", 1)[-1], path)
         for ecg in ecgs.index
@@ -241,7 +288,7 @@ def main(argv: list[str] | None = None, digitiser=None) -> dict:
         )
 
     truths, rows = {}, []
-    arrays = {"printed": [], "placed": [], "snr": [], "snr_centred": []}
+    arrays = {"printed": [], "placed": [], "snr_db": [], "snr_db_centred": []}
     for first in range(0, len(jobs), args.batch):
         batch = jobs[first : first + args.batch]
         batch_started = time.time()
@@ -258,8 +305,8 @@ def main(argv: list[str] | None = None, digitiser=None) -> dict:
             snr_centred = lead_snr(truths[ecg], placed, centre=True)
             arrays["printed"].append(digitized_printed_view(placed))
             arrays["placed"].append(placed)
-            arrays["snr"].append(snr)
-            arrays["snr_centred"].append(snr_centred)
+            arrays["snr_db"].append(snr)
+            arrays["snr_db_centred"].append(snr_centred)
             rows.append(
                 {
                     "id": ecg, "type": kind, "ecg_id": int(ecgs[ecg]),
@@ -286,22 +333,15 @@ def main(argv: list[str] | None = None, digitiser=None) -> dict:
 
     images = save(args.out, rows, arrays)
     shutil.rmtree(args.out / "work", ignore_errors=True)
-    summary = {
-        "digitiser": {
-            "name": "ECG-Digitiser",
-            "commit": DIGITISER_COMMIT,
-            "model": MODEL_PATH,
-            "mirroring": not args.no_mirroring,
-            "max_side": args.max_side,
-        },
-        "seconds_by_step": {k: round(v) for k, v in getattr(digitiser, "seconds", {}).items()},
-        "ecgs": len(ecgs),
-        "images": len(images),
-        "failed": int(images["failed"].sum()),
-        "errors": images.loc[images["failed"], "error"].value_counts().head(10).to_dict(),
-        "by_type": summarise(images),
-        "runtime_seconds": round(time.time() - started),
+    settings = {
+        "name": "ECG-Digitiser",
+        "commit": DIGITISER_COMMIT,
+        "model": MODEL_PATH,
+        "mirroring": not args.no_mirroring,
+        "max_side": args.max_side,
     }
+    seconds = getattr(digitiser, "seconds", {})
+    summary = describe(images, settings, seconds, len(ecgs), time.time() - started)
     (args.out / "summary.json").write_text(json.dumps(summary, indent=2))
     log.info("done: %d images, %d failed", len(images), summary["failed"])
     return summary

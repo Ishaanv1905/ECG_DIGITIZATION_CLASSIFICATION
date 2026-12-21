@@ -184,8 +184,9 @@ weights, and run on the competition images. Each traced signal is compared with 
    Images** and add the competition data.
 2. Set *Accelerator* to **GPU T4 x2** and turn *Internet* on.
 3. Keep this notebook **private**: the competition rules forbid sharing its data.
-4. `LIMIT` below is 5 for a pilot run of 5 ECGs in all 9 image types, to measure speed and
-   check the traces. For the full run, set it to `None`.
+4. `LIMIT` below is `None`, which digitizes all 865 confidently matched ECGs in all 9 image
+   types (about 7,800 images, several hours). Set it to a small number for a quick pilot.
+   Each GPU digitizes its own share of the ECGs, so use both.
 
 **Afterwards:** download `stage3_digitized.zip` from the Output panel. It holds traced
 competition signals, so keep it out of GitHub.
@@ -220,21 +221,48 @@ assert digest == WEIGHTS_SHA256, "the downloaded weights are not the published o
 !mkdir -p ecg_fidelity"""
 
 DIGITIZE_RUN = """\
-LIMIT = 5  # pilot: 5 ECGs in all 9 image types. Set to None for the full run.
+import subprocess
+import time
 
+LIMIT = None  # None digitizes every confidently matched ECG; a number runs a quick pilot.
+GPUS = torch.cuda.device_count()
+OUT = "/kaggle/working/stage3_digitized"
 MATCH = (
     "python -m ecg_fidelity.match_competition"
     " --data-dir /kaggle/temp/ptbxl --out /kaggle/working/stage3_matching"
 )
+# Test-time flips are skipped: they quadruple the segmentation time.
 DIGITIZE = (
-    "python -m ecg_fidelity.digitize_competition"
-    f" --digitiser-dir {REPO} --out /kaggle/working/stage3_digitized"
+    "python -m ecg_fidelity.digitize_competition --no-mirroring"
+    f" --digitiser-dir {REPO} --parts {GPUS}"
 )
 if LIMIT is None:
     !{MATCH}
-    !{DIGITIZE} --matches /kaggle/working/stage3_matching/matches.csv
+    DIGITIZE += " --matches /kaggle/working/stage3_matching/matches.csv"
 else:
-    !{DIGITIZE} --limit {LIMIT}"""
+    DIGITIZE += f" --limit {LIMIT}"
+
+# One process per GPU, each digitizing its share of the ECGs; progress every 10 minutes.
+runs = [
+    subprocess.Popen(
+        f"CUDA_VISIBLE_DEVICES={gpu} {DIGITIZE} --part {gpu} --out {OUT}_part{gpu}"
+        f" > {OUT}_part{gpu}.log 2>&1",
+        shell=True,
+    )
+    for gpu in range(GPUS)
+]
+while any(run.poll() is None for run in runs):
+    time.sleep(600)
+    for gpu in range(GPUS):
+        progress = [line for line in open(f"{OUT}_part{gpu}.log") if "digitized" in line]
+        print(f"GPU {gpu}:", progress[-1].strip() if progress else "starting")
+for gpu, run in enumerate(runs):
+    if run.returncode != 0:
+        print("".join(open(f"{OUT}_part{gpu}.log").readlines()[-30:]))
+assert all(run.returncode == 0 for run in runs), "a part failed: its log is printed above"
+PARTS = " ".join(f"{OUT}_part{gpu}" for gpu in range(GPUS))
+!python -m ecg_fidelity.digitize_competition --merge {PARTS} --out {OUT}
+!cp {OUT}_part*.log {OUT}/"""
 
 DIGITIZE_SHOW = """\
 import json

@@ -111,7 +111,9 @@ class StubDigitiser:
         return results
 
 
-def test_digitizing_run_scores_every_image(tmp_path):
+@pytest.fixture
+def fake_competition(tmp_path):
+    """Three competition ECGs, each with images of types 0001, 0003 and 0004."""
     from PIL import Image
 
     comp = tmp_path / "comp"
@@ -122,6 +124,11 @@ def test_digitizing_run_scores_every_image(tmp_path):
     pd.DataFrame({"id": list(signals), "fs": 500, "sig_len": 5000}).to_csv(
         comp / "train.csv", index=False
     )
+    return comp, signals
+
+
+def test_digitizing_run_scores_every_image(fake_competition, tmp_path):
+    comp, signals = fake_competition
     matches = pd.DataFrame(
         {"id": [301, 302, 303], "ecg_id": [11, 12, 13], "matched": [True, False, True],
          "labelled": True}
@@ -234,3 +241,37 @@ def test_digitiser_adapter_straightens_shrinks_and_survives_bad_images(tmp_path)
         25 * 2.5 / 1000
     )
     assert set(digitiser.seconds) == {"prepare", "segment", "vectorise"}
+
+
+def test_parts_digitized_separately_merge_into_one_run(fake_competition, tmp_path):
+    comp, signals = fake_competition
+    base = ["--competition-dir", str(comp), "--batch", "2"]
+    whole = digitize_competition.main(
+        [*base, "--out", str(tmp_path / "whole")], digitiser=StubDigitiser(signals)
+    )
+    for part in (0, 1):
+        digitize_competition.main(
+            [*base, "--parts", "2", "--part", str(part), "--out", str(tmp_path / f"p{part}")],
+            digitiser=StubDigitiser(signals),
+        )
+    merged = digitize_competition.main(
+        ["--merge", str(tmp_path / "p0"), str(tmp_path / "p1"), "--out", str(tmp_path / "m")]
+    )
+    assert merged["ecgs"] == whole["ecgs"] == 3 and merged["digitiser"]["parts"] == 2
+
+    def without_timing(by_type):
+        return {kind: {k: v for k, v in s.items() if k != "seconds_per_image"}
+                for kind, s in by_type.items()}  # fmt: skip
+
+    assert without_timing(merged["by_type"]) == without_timing(whole["by_type"])
+
+    def ordered(folder):
+        images = pd.read_csv(folder / "images.csv", dtype={"type": str})
+        order = images.sort_values(["id", "type"]).index
+        return images.loc[order].reset_index(drop=True), np.load(folder / "digitized.npz"), order
+
+    a, a_arrays, a_order = ordered(tmp_path / "whole")
+    b, b_arrays, b_order = ordered(tmp_path / "m")
+    pd.testing.assert_frame_equal(a.drop(columns="seconds"), b.drop(columns="seconds"))
+    for key in ("printed", "placed", "snr_db", "snr_db_centred"):
+        np.testing.assert_array_equal(a_arrays[key][a_order], b_arrays[key][b_order])
