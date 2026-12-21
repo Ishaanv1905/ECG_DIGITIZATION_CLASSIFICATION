@@ -40,62 +40,94 @@ class EcgDigitiser:
     Each image is rotated by the angle its Hough-line step finds, segmented into the twelve
     leads by its nnU-Net model, and each lead's mask is turned into a trace in millivolts at
     500 Hz by its vectorise step. The steps between segmentation and vectorisation follow its
-    ``src/run/digitize.py`` line by line.
+    ``src/run/digitize.py`` line by line. Three changes make it run here:
+
+    - Grey or RGBA images are read as RGB, the format the segmentation model expects.
+    - Images larger than ``max_side`` pixels are first shrunk to it. The model was trained on
+      pages of about 2200 x 1700 pixels, and the vectorise step measures time and voltage from
+      the traces' own size, so shrinking a phone photo changes no unit.
+    - If the Hough step finds no grid lines, the image is left unrotated instead of being
+      rotated by NaN degrees, and its angle is cast to float for current NumPy versions.
     """
 
     fs = 500
 
-    def __init__(self, repo: Path, device: str, mirroring: bool = True, workers: int = 2):
+    def __init__(self, steps, predictor, workers: int = 2, max_side: int | None = 2200):
+        self.steps = steps
+        self.predictor = predictor
+        self.workers = workers
+        self.max_side = max_side
+        self.seconds = {"prepare": 0.0, "segment": 0.0, "vectorise": 0.0}
+
+    @classmethod
+    def load(cls, repo: Path, device: str, mirroring: bool = True, **options) -> "EcgDigitiser":
         import torch
 
         sys.path.insert(0, str(repo))
         from nnunetv2.inference.predict_from_raw_data import nnUNetPredictor
         from src.run import digitize  # ECG-Digitiser's own module
 
-        self.steps = digitize
-        self.workers = workers
-        self.predictor = nnUNetPredictor(
+        predictor = nnUNetPredictor(
             use_mirroring=mirroring, device=torch.device(device), allow_tqdm=False
         )
-        self.predictor.initialize_from_trained_model_folder(
+        predictor.initialize_from_trained_model_folder(
             str(repo / MODEL_PATH), use_folds=("all",), checkpoint_name="checkpoint_final.pth"
         )
+        return cls(digitize, predictor, **options)
+
+    def prepare(self, path: Path):
+        """Read, shrink and straighten one image. Returns the image and its rotation info."""
+        from torchvision.io.image import ImageReadMode, read_image
+        from torchvision.transforms.functional import resize, rotate
+
+        image = read_image(str(path), ImageReadMode.RGB)
+        scale = 1.0
+        if self.max_side and max(image.shape[1:]) > self.max_side:
+            scale = self.max_side / max(image.shape[1:])
+            size = [round(side * scale) for side in image.shape[1:]]
+            image = resize(image, size, antialias=True)
+        angle = self.steps.get_rotation_angle(image.permute(1, 2, 0).numpy().astype(np.uint8))
+        found = bool(np.isfinite(angle))
+        angle = float(angle) if found else 0.0
+        info = {"rotation": angle, "rotation_found": found, "scale": scale}
+        return rotate(image, angle), info
 
     def digitize(self, paths: list[Path], work: Path) -> list[dict]:
-        """Return per image either {"traces", "rotation", "rescaled"} or {"error"}."""
-        from torchvision.io.image import ImageReadMode, read_image, write_png
-        from torchvision.transforms.functional import rotate
+        """Return per image its rotation info and either {"traces", "rescaled"} or {"error"}."""
+        from torchvision.io.image import read_image, write_png
 
         inputs, outputs = work / "in", work / "out"
         for folder in (inputs, outputs):
             shutil.rmtree(folder, ignore_errors=True)
             folder.mkdir(parents=True)
-        results, rotated = [{} for _ in paths], {}
+        results, prepared = [{} for _ in paths], {}
+        started = time.time()
         for i, path in enumerate(paths):
             try:
-                # Grey or RGBA images become RGB, the format the segmentation model expects.
-                image = read_image(str(path), ImageReadMode.RGB)
-                angle = self.steps.get_rotation_angle(
-                    image.permute(1, 2, 0).numpy().astype(np.uint8)
-                )
-                rotated[i] = rotate(image, angle)
-                write_png(rotated[i], str(inputs / f"img{i:05d}_0000.png"))
-                results[i]["rotation"] = float(angle)
+                prepared[i], results[i] = self.prepare(path)
+                write_png(prepared[i], str(inputs / f"img{i:05d}_0000.png"))
             except Exception as error:  # one bad image must not stop the run
-                results[i] = {"error": f"rotation: {type(error).__name__}: {error}"}
-                rotated.pop(i, None)
-        if rotated:
+                results[i]["error"] = f"prepare: {type(error).__name__}: {error}"
+                prepared.pop(i, None)
+        self.seconds["prepare"] += time.time() - started
+
+        started = time.time()
+        if prepared:
             self.predictor.predict_from_files(
                 str(inputs), str(outputs), save_probabilities=False, overwrite=True,
                 num_processes_preprocessing=self.workers,
                 num_processes_segmentation_export=self.workers,
             )  # fmt: skip
-        for i, image in rotated.items():
+        self.seconds["segment"] += time.time() - started
+
+        started = time.time()
+        for i, image in prepared.items():
             try:
                 mask = read_image(str(outputs / f"img{i:05d}.png"))
                 results[i] |= self._vectorise(image, mask)
             except Exception as error:
-                results[i] = {"error": f"vectorise: {type(error).__name__}: {error}"}
+                results[i]["error"] = f"vectorise: {type(error).__name__}: {error}"
+        self.seconds["vectorise"] += time.time() - started
         return results
 
     def _vectorise(self, image, mask) -> dict:
@@ -138,6 +170,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--limit", type=int, help="digitize at most this many ECGs")
     parser.add_argument("--batch", type=int, default=32, help="images segmented together")
     parser.add_argument("--no-mirroring", action="store_true", help="skip test-time flips")
+    parser.add_argument(
+        "--max-side", type=int, default=2200, help="shrink larger images to this; 0 keeps all"
+    )
     parser.add_argument("--device", default="cuda")
     return parser.parse_args(argv)
 
@@ -172,6 +207,7 @@ def summarise(images: pd.DataFrame) -> dict:
         by_type[str(kind)] = {
             "images": len(group),
             "failed": int(group["failed"].sum()),
+            "no_grid_lines_found": int((~group["rotation_found"].astype(bool)).sum()),
             "rescaled": int(ok["rescaled"].sum()),
             "leads_found_median": float(ok["leads_found"].median()) if len(ok) else 0.0,
             "snr_db_median": float(group["snr_db"].median()),
@@ -200,7 +236,9 @@ def main(argv: list[str] | None = None, digitiser=None) -> dict:
         jobs = [job for job in jobs if job[1] in args.types]
     log.info("%d images from %d ECGs to digitize", len(jobs), len(ecgs))
     if digitiser is None:
-        digitiser = EcgDigitiser(args.digitiser_dir, args.device, not args.no_mirroring)
+        digitiser = EcgDigitiser.load(
+            args.digitiser_dir, args.device, not args.no_mirroring, max_side=args.max_side
+        )
 
     truths, rows = {}, []
     arrays = {"printed": [], "placed": [], "snr": [], "snr_centred": []}
@@ -227,6 +265,8 @@ def main(argv: list[str] | None = None, digitiser=None) -> dict:
                     "id": ecg, "type": kind, "ecg_id": int(ecgs[ecg]),
                     "failed": "error" in result, "error": result.get("error", ""),
                     "rotation": result.get("rotation", np.nan),
+                    "rotation_found": result.get("rotation_found", False),
+                    "scale": result.get("scale", np.nan),
                     "rescaled": bool(result.get("rescaled", False)),
                     "leads_found": sum(lead in traces for lead in LEADS),
                     "seconds": seconds,
@@ -236,7 +276,11 @@ def main(argv: list[str] | None = None, digitiser=None) -> dict:
             )  # fmt: skip
         done = first + len(batch)
         remaining = (time.time() - started) / done * (len(jobs) - done)
-        log.info("digitized %d/%d images, about %.0f min left", done, len(jobs), remaining / 60)
+        log.info(
+            "digitized %d/%d images, about %.0f min left; seconds so far: %s",
+            done, len(jobs), remaining / 60,
+            {k: round(v) for k, v in getattr(digitiser, "seconds", {}).items()},
+        )  # fmt: skip
         if (first // args.batch) % 10 == 9:
             save(args.out, rows, arrays)  # keep partial results if the session ends early
 
@@ -248,7 +292,9 @@ def main(argv: list[str] | None = None, digitiser=None) -> dict:
             "commit": DIGITISER_COMMIT,
             "model": MODEL_PATH,
             "mirroring": not args.no_mirroring,
+            "max_side": args.max_side,
         },
+        "seconds_by_step": {k: round(v) for k, v in getattr(digitiser, "seconds", {}).items()},
         "ecgs": len(ecgs),
         "images": len(images),
         "failed": int(images["failed"].sum()),

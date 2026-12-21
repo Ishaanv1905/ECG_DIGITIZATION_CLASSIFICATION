@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -156,3 +157,80 @@ def test_without_matches_every_ecg_is_taken_up_to_the_limit():
     table = pd.DataFrame({"fs": [500, 250, 1000]}, index=pd.Index([5, 6, 7], name="id"))
     chosen = digitize_competition.select_ecgs(table, None, limit=2)
     assert chosen.index.tolist() == [5, 6] and (chosen == -1).all()
+
+
+class FakeSteps:
+    """Stands in for ECG-Digitiser's own functions, with the types they really return."""
+
+    Y_SHIFT_RATIO = {}
+
+    def __init__(self):
+        self.vectorised = []
+
+    def get_rotation_angle(self, np_image):
+        # Under NumPy 2 the real function returns a float32, or NaN when it finds no lines.
+        return np.float32(2.0) if np_image.shape[1] > 100 else np.nan
+
+    def cut_binary(self, mask, image):
+        import torch
+
+        # Two 2.5 s leads 100 pixels wide, the 10 s rhythm strip, and a lead not found.
+        found = {
+            "I": torch.ones(1, 5, 100),
+            "II": torch.ones(1, 5, 400),
+            "III": torch.ones(1, 5, 100),
+            "aVR": None,
+        }
+        return found, {lead: {"y1": 0} for lead in found}, None
+
+    def vectorise(self, image, mask, y1, sec_per_pixel, mv_per_pixel, ratios, lead):
+        import torch
+
+        self.vectorised.append((float(sec_per_pixel), float(mv_per_pixel)))
+        length = 5000 if mask.shape[2] > 200 else 1250
+        peak = 20.0 if image.shape[2] > 1000 else 0.5  # the photo's traces exceed 10 mV
+        return torch.linspace(-peak, peak, length)
+
+
+class FakePredictor:
+    """Writes one lead mask per input image, as nnU-Net's predict_from_files does."""
+
+    def __init__(self):
+        self.calls, self.sizes = 0, []
+
+    def predict_from_files(self, inputs, outputs, **options):
+        import torch
+        from torchvision.io.image import read_image, write_png
+
+        self.calls += 1
+        for path in sorted(Path(inputs).glob("*_0000.png")):
+            image = read_image(str(path))
+            self.sizes.append(tuple(image.shape[1:]))
+            mask = torch.zeros((1, *image.shape[1:]), dtype=torch.uint8)
+            mask[:, 5:10, 10:50] = 2
+            write_png(mask, str(Path(outputs) / path.name.replace("_0000", "")))
+
+
+def test_digitiser_adapter_straightens_shrinks_and_survives_bad_images(tmp_path):
+    from PIL import Image
+
+    Image.new("RGB", (4000, 3000), "white").save(tmp_path / "photo.png")
+    Image.new("L", (80, 60), 200).save(tmp_path / "grey.png")
+    (tmp_path / "broken.png").write_bytes(b"not an image")
+    steps, predictor = FakeSteps(), FakePredictor()
+    digitiser = digitize_competition.EcgDigitiser(steps, predictor, max_side=2200)
+    photo, grey, broken = digitiser.digitize(
+        [tmp_path / "photo.png", tmp_path / "grey.png", tmp_path / "broken.png"], tmp_path / "w"
+    )
+    assert predictor.calls == 1 and predictor.sizes[0] == (1650, 2200)
+    assert photo["rotation"] == 2.0 and photo["rotation_found"] and photo["scale"] == 0.55
+    assert grey["rotation"] == 0.0 and not grey["rotation_found"]
+    assert broken["error"].startswith("prepare:")
+    assert set(photo["traces"]) == {"I", "II", "III"} and len(photo["traces"]["II"]) == 5000
+    assert photo["rescaled"] and np.nanmax(photo["traces"]["I"]) <= 1
+    assert not grey["rescaled"] and grey["traces"]["I"][-1] == pytest.approx(0.5)
+    sec_per_pixel, mv_per_pixel = steps.vectorised[0]
+    assert sec_per_pixel == pytest.approx(2.5 / 100) and mv_per_pixel == pytest.approx(
+        25 * 2.5 / 1000
+    )
+    assert set(digitiser.seconds) == {"prepare", "segment", "vectorise"}
