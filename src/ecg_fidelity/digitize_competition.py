@@ -1,0 +1,265 @@
+"""Stage 3, step 3: digitize the competition images with ECG-Digitiser and score the traces.
+
+python -m ecg_fidelity.digitize_competition --digitiser-dir ECG-Digitiser
+    --matches results/stage3_matching/matches.csv --out results/stage3_digitized
+
+Runs on Kaggle with a GPU and the competition data attached. ECG-Digitiser (Krones et al.,
+winner of the PhysioNet Challenge 2024, BSD-2 licence) is used as published: its pretrained
+segmentation model and its own steps for rotation and vectorisation. This module only feeds
+it images in batches, so the model is loaded once instead of once per image.
+
+For every image it saves the traced signal on the 10 s, 100 Hz grid, the printed view the
+layout-aware classifier reads, and the per-lead SNR against the competition's true signal.
+The outputs describe competition data image by image, so they stay out of the repository.
+"""
+
+import argparse
+import json
+import logging
+import shutil
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from . import competition
+from .digitization import digitized_printed_view, lead_snr, place_traces
+from .ptbxl import LEADS
+
+log = logging.getLogger(__name__)
+
+DIGITISER_COMMIT = "e6f62aa776f105e4c7b04f21669da4d4f0df370b"
+MODEL_PATH = "models/M3/nnUNet_results/Dataset500_Signals/nnUNetTrainer__nnUNetPlans__2d"
+
+
+class EcgDigitiser:
+    """ECG-Digitiser's pipeline, run on batches of images.
+
+    Each image is rotated by the angle its Hough-line step finds, segmented into the twelve
+    leads by its nnU-Net model, and each lead's mask is turned into a trace in millivolts at
+    500 Hz by its vectorise step. The steps between segmentation and vectorisation follow its
+    ``src/run/digitize.py`` line by line.
+    """
+
+    fs = 500
+
+    def __init__(self, repo: Path, device: str, mirroring: bool = True, workers: int = 2):
+        import torch
+
+        sys.path.insert(0, str(repo))
+        from nnunetv2.inference.predict_from_raw_data import nnUNetPredictor
+        from src.run import digitize  # ECG-Digitiser's own module
+
+        self.steps = digitize
+        self.workers = workers
+        self.predictor = nnUNetPredictor(
+            use_mirroring=mirroring, device=torch.device(device), allow_tqdm=False
+        )
+        self.predictor.initialize_from_trained_model_folder(
+            str(repo / MODEL_PATH), use_folds=("all",), checkpoint_name="checkpoint_final.pth"
+        )
+
+    def digitize(self, paths: list[Path], work: Path) -> list[dict]:
+        """Return per image either {"traces", "rotation", "rescaled"} or {"error"}."""
+        from torchvision.io.image import ImageReadMode, read_image, write_png
+        from torchvision.transforms.functional import rotate
+
+        inputs, outputs = work / "in", work / "out"
+        for folder in (inputs, outputs):
+            shutil.rmtree(folder, ignore_errors=True)
+            folder.mkdir(parents=True)
+        results, rotated = [{} for _ in paths], {}
+        for i, path in enumerate(paths):
+            try:
+                # Grey or RGBA images become RGB, the format the segmentation model expects.
+                image = read_image(str(path), ImageReadMode.RGB)
+                angle = self.steps.get_rotation_angle(
+                    image.permute(1, 2, 0).numpy().astype(np.uint8)
+                )
+                rotated[i] = rotate(image, angle)
+                write_png(rotated[i], str(inputs / f"img{i:05d}_0000.png"))
+                results[i]["rotation"] = float(angle)
+            except Exception as error:  # one bad image must not stop the run
+                results[i] = {"error": f"rotation: {type(error).__name__}: {error}"}
+                rotated.pop(i, None)
+        if rotated:
+            self.predictor.predict_from_files(
+                str(inputs), str(outputs), save_probabilities=False, overwrite=True,
+                num_processes_preprocessing=self.workers,
+                num_processes_segmentation_export=self.workers,
+            )  # fmt: skip
+        for i, image in rotated.items():
+            try:
+                mask = read_image(str(outputs / f"img{i:05d}.png"))
+                results[i] |= self._vectorise(image, mask)
+            except Exception as error:
+                results[i] = {"error": f"vectorise: {type(error).__name__}: {error}"}
+        return results
+
+    def _vectorise(self, image, mask) -> dict:
+        steps = self.steps
+        masks, positions, _ = steps.cut_binary(mask, image)
+        widths = [m.shape[2] for m in masks.values() if m is not None]
+        if not widths:
+            raise ValueError("no lead found")
+        median = np.median(widths)
+        sec_per_pixel = 2.5 / np.mean([w for w in widths if w < 2 * median])
+        mm_per_pixel = 25 * sec_per_pixel
+        sec_per_pixel = mm_per_pixel / 25
+        mv_per_pixel = mm_per_pixel / 10
+        traces = {
+            lead.upper(): steps.vectorise(
+                image, m, positions[lead]["y1"], sec_per_pixel, mv_per_pixel,
+                steps.Y_SHIFT_RATIO, lead,
+            ).numpy()
+            for lead, m in masks.items()
+            if m is not None
+        }  # fmt: skip
+        # Like the original, squeeze everything into -1..1 mV when any value is beyond 10 mV.
+        values = np.concatenate(list(traces.values()))
+        low, high = np.nanmin(values), np.nanmax(values)
+        rescaled = bool(high > 10 or low < -10)
+        if rescaled:
+            traces = {lead: (t - low) / (high - low) * 2 - 1 for lead, t in traces.items()}
+        return {"traces": traces, "rescaled": rescaled}
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--competition-dir", type=Path, help="default: found under /kaggle/input")
+    parser.add_argument("--digitiser-dir", type=Path, default=Path("ECG-Digitiser"))
+    parser.add_argument(
+        "--matches", type=Path, help="matches.csv from step 1; digitize only confident matches"
+    )
+    parser.add_argument("--out", type=Path, default=Path("results/stage3_digitized"))
+    parser.add_argument("--types", nargs="+", help="image types to digitize (default: all)")
+    parser.add_argument("--limit", type=int, help="digitize at most this many ECGs")
+    parser.add_argument("--batch", type=int, default=32, help="images segmented together")
+    parser.add_argument("--no-mirroring", action="store_true", help="skip test-time flips")
+    parser.add_argument("--device", default="cuda")
+    return parser.parse_args(argv)
+
+
+def select_ecgs(table: pd.DataFrame, matches: pd.DataFrame | None, limit: int | None):
+    """Competition ECGs to digitize, with their PTB-XL ecg_id (-1 when not matched)."""
+    if matches is None:
+        chosen = pd.Series(-1, index=table.index, name="ecg_id")
+    else:
+        confident = matches[matches["matched"] & matches["labelled"]].set_index("id")
+        chosen = confident["ecg_id"].astype(int)
+    return chosen.head(limit) if limit else chosen
+
+
+def save(out: Path, rows: list[dict], arrays: dict[str, list]) -> pd.DataFrame:
+    images = pd.DataFrame(rows)
+    images.to_csv(out / "images.csv", index=False)
+    np.savez_compressed(
+        out / "digitized.npz",
+        printed=np.stack(arrays["printed"]).astype(np.float32),
+        placed=np.stack(arrays["placed"]).astype(np.float16),
+        snr_db=np.stack(arrays["snr"]).astype(np.float32),
+        snr_db_centred=np.stack(arrays["snr_centred"]).astype(np.float32),
+    )
+    return images
+
+
+def summarise(images: pd.DataFrame) -> dict:
+    by_type = {}
+    for kind, group in images.groupby("type"):
+        ok = group[~group["failed"]]
+        by_type[str(kind)] = {
+            "images": len(group),
+            "failed": int(group["failed"].sum()),
+            "rescaled": int(ok["rescaled"].sum()),
+            "leads_found_median": float(ok["leads_found"].median()) if len(ok) else 0.0,
+            "snr_db_median": float(group["snr_db"].median()),
+            "snr_db_centred_median": float(group["snr_db_centred"].median()),
+            "seconds_per_image": float(group["seconds"].mean()),
+        }
+    return by_type
+
+
+def main(argv: list[str] | None = None, digitiser=None) -> dict:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
+    args = parse_args(argv)
+    args.out.mkdir(parents=True, exist_ok=True)
+    started = time.time()
+
+    root = args.competition_dir or competition.find_competition_dir()
+    table = pd.read_csv(root / "train.csv", index_col="id")
+    matches = pd.read_csv(args.matches) if args.matches else None
+    ecgs = select_ecgs(table, matches, args.limit)
+    jobs = [
+        (ecg, path.stem.rsplit("-", 1)[-1], path)
+        for ecg in ecgs.index
+        for path in sorted((root / "train" / str(ecg)).glob("*.png"))
+    ]
+    if args.types:
+        jobs = [job for job in jobs if job[1] in args.types]
+    log.info("%d images from %d ECGs to digitize", len(jobs), len(ecgs))
+    if digitiser is None:
+        digitiser = EcgDigitiser(args.digitiser_dir, args.device, not args.no_mirroring)
+
+    truths, rows = {}, []
+    arrays = {"printed": [], "placed": [], "snr": [], "snr_centred": []}
+    for first in range(0, len(jobs), args.batch):
+        batch = jobs[first : first + args.batch]
+        batch_started = time.time()
+        results = digitiser.digitize([path for _, _, path in batch], args.out / "work")
+        seconds = (time.time() - batch_started) / len(batch)
+        for (ecg, kind, _), result in zip(batch, results, strict=True):
+            if ecg not in truths:
+                csv = next((root / "train" / str(ecg)).glob("*.csv"))
+                fs = table.loc[ecg, "fs"]
+                truths[ecg] = competition.to_100hz(competition.read_signal_csv(csv), fs)
+            traces = result.get("traces", {})
+            placed = place_traces(traces, digitiser.fs)
+            snr = lead_snr(truths[ecg], placed)
+            snr_centred = lead_snr(truths[ecg], placed, centre=True)
+            arrays["printed"].append(digitized_printed_view(placed))
+            arrays["placed"].append(placed)
+            arrays["snr"].append(snr)
+            arrays["snr_centred"].append(snr_centred)
+            rows.append(
+                {
+                    "id": ecg, "type": kind, "ecg_id": int(ecgs[ecg]),
+                    "failed": "error" in result, "error": result.get("error", ""),
+                    "rotation": result.get("rotation", np.nan),
+                    "rescaled": bool(result.get("rescaled", False)),
+                    "leads_found": sum(lead in traces for lead in LEADS),
+                    "seconds": seconds,
+                    "snr_db": float(np.nanmean(np.minimum(snr, 100))),
+                    "snr_db_centred": float(np.nanmean(np.minimum(snr_centred, 100))),
+                }
+            )  # fmt: skip
+        done = first + len(batch)
+        remaining = (time.time() - started) / done * (len(jobs) - done)
+        log.info("digitized %d/%d images, about %.0f min left", done, len(jobs), remaining / 60)
+        if (first // args.batch) % 10 == 9:
+            save(args.out, rows, arrays)  # keep partial results if the session ends early
+
+    images = save(args.out, rows, arrays)
+    shutil.rmtree(args.out / "work", ignore_errors=True)
+    summary = {
+        "digitiser": {
+            "name": "ECG-Digitiser",
+            "commit": DIGITISER_COMMIT,
+            "model": MODEL_PATH,
+            "mirroring": not args.no_mirroring,
+        },
+        "ecgs": len(ecgs),
+        "images": len(images),
+        "failed": int(images["failed"].sum()),
+        "errors": images.loc[images["failed"], "error"].value_counts().head(10).to_dict(),
+        "by_type": summarise(images),
+        "runtime_seconds": round(time.time() - started),
+    }
+    (args.out / "summary.json").write_text(json.dumps(summary, indent=2))
+    log.info("done: %d images, %d failed", len(images), summary["failed"])
+    return summary
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,158 @@
+import json
+
+import numpy as np
+import pandas as pd
+import pytest
+from test_competition import smooth_ecgs, upsample, write_competition_ecg
+
+from ecg_fidelity import competition, digitize_competition
+from ecg_fidelity.digitization import (
+    digitized_printed_view,
+    downsample,
+    lead_snr,
+    place_traces,
+)
+from ecg_fidelity.perturbations import printed_view, printout_layout
+from ecg_fidelity.ptbxl import LEADS
+
+
+def printed_window(i, fs=500):
+    """Sample range of lead i's printout column: leads 0-2 in the first, 3-5 in the second..."""
+    width = int(2.5 * fs)
+    return slice(i // 3 * width, (i // 3 + 1) * width)
+
+
+def traces_from(signal_100hz, fs=500):
+    """What a perfect digitizer returns: 2.5 s per lead from its column, 10 s for lead II."""
+    high = upsample(signal_100hz, fs)
+    return {
+        lead: high[i] if lead == "II" else high[i, printed_window(i, fs)]
+        for i, lead in enumerate(LEADS)
+    }
+
+
+def test_downsample_keeps_the_trace_length_in_seconds():
+    t = np.arange(1250) / 500
+    out = downsample(np.sin(2 * np.pi * 2 * t), 500)
+    assert out.shape == (250,) and not np.isnan(out).any()
+    expected = np.sin(2 * np.pi * 2 * np.arange(250) / 100)
+    np.testing.assert_allclose(out[1:-1], expected[1:-1], atol=0.01)  # edges average fewer samples
+
+
+def printout_truth(signal, fs=500):
+    """A true signal as the competition stores it: each lead only in its printed column."""
+    high = upsample(signal, fs)
+    out = np.full_like(high, np.nan)
+    for i, lead in enumerate(LEADS):
+        window = slice(None) if lead == "II" else printed_window(i, fs)
+        out[i, window] = high[i, window]
+    return out
+
+
+def as_truth(signal, fs=500):
+    """The 100 Hz true signal after the round trip the competition's signals take."""
+    return competition.to_100hz(printout_truth(signal, fs), fs)
+
+
+def test_traces_are_placed_at_their_printed_columns():
+    signal = smooth_ecgs(1, seed=4)[0]
+    traces = traces_from(signal)
+    traces["V5"] = None
+    placed = place_traces(traces, 500)
+    shown = printout_layout(signal[None], 4, None)[0]
+    for i, lead in enumerate(LEADS):
+        if lead == "V5":
+            assert np.isnan(placed[i]).all()
+            continue
+        recorded = ~np.isnan(placed[i])
+        np.testing.assert_array_equal(recorded, shown[i] != 0)
+        np.testing.assert_allclose(placed[i, recorded], as_truth(signal)[i, recorded], atol=1e-4)
+
+
+def test_printed_view_of_perfect_traces_matches_the_true_printed_view():
+    signal = smooth_ecgs(1, seed=5)[0].astype(np.float32)
+    view = digitized_printed_view(place_traces(traces_from(signal), 500))
+    np.testing.assert_allclose(view, printed_view(as_truth(signal)[None])[0], atol=1e-4)
+
+
+def test_lead_snr():
+    truth = as_truth(smooth_ecgs(1)[0])
+    assert np.isinf(lead_snr(truth, truth)).all()
+    assert lead_snr(truth, np.full_like(truth, np.nan)) == pytest.approx(np.zeros(12))
+    shifted = truth + 0.3
+    assert (lead_snr(truth, shifted) < 10).any()
+    assert (lead_snr(truth, shifted, centre=True) > 100).all()
+    assert np.isnan(lead_snr(np.full((12, 1000), np.nan), truth)).all()
+
+
+class StubDigitiser:
+    """Behaves like ECG-Digitiser: perfect on type 0001, noisy on 0003, fails on 0004."""
+
+    fs = 500
+
+    def __init__(self, signals):
+        self.signals = signals
+        self.calls = 0
+
+    def digitize(self, paths, work):
+        self.calls += 1
+        results = []
+        for path in paths:
+            ecg, kind = path.stem.rsplit("-", 1)
+            traces = traces_from(self.signals[int(ecg)])
+            if kind == "0004":
+                results.append({"error": "vectorise: ValueError: no lead found"})
+                continue
+            if kind == "0003":
+                rng = np.random.default_rng(0)
+                traces = {k: v + rng.normal(0, 0.05, v.shape) for k, v in traces.items()}
+            results.append({"traces": traces, "rotation": 0.0, "rescaled": False})
+        return results
+
+
+def test_digitizing_run_scores_every_image(tmp_path):
+    from PIL import Image
+
+    comp = tmp_path / "comp"
+    signals = dict(zip([301, 302, 303], smooth_ecgs(3, seed=6), strict=True))
+    for ecg, signal in signals.items():
+        write_competition_ecg(comp / "train", ecg, printout_truth(signal), 500)
+        Image.new("RGB", (40, 30)).save(comp / "train" / str(ecg) / f"{ecg}-0004.png")
+    pd.DataFrame({"id": list(signals), "fs": 500, "sig_len": 5000}).to_csv(
+        comp / "train.csv", index=False
+    )
+    matches = pd.DataFrame(
+        {"id": [301, 302, 303], "ecg_id": [11, 12, 13], "matched": [True, False, True],
+         "labelled": True}
+    )  # fmt: skip
+    matches.to_csv(tmp_path / "matches.csv", index=False)
+
+    out = tmp_path / "out"
+    stub = StubDigitiser(signals)
+    summary = digitize_competition.main(
+        ["--competition-dir", str(comp), "--matches", str(tmp_path / "matches.csv"),
+         "--out", str(out), "--batch", "4"],
+        digitiser=stub,
+    )  # fmt: skip
+    images = pd.read_csv(out / "images.csv", dtype={"type": str})
+    assert summary["ecgs"] == 2 and len(images) == 6 and stub.calls == 2
+    assert set(images["ecg_id"]) == {11, 13}
+    by_type = summary["by_type"]
+    assert by_type["0001"]["snr_db_median"] > 25
+    assert 5 < by_type["0003"]["snr_db_median"] < by_type["0001"]["snr_db_median"]
+    assert by_type["0004"]["failed"] == 2 and by_type["0004"]["snr_db_median"] == pytest.approx(0)
+    assert by_type["0001"]["leads_found_median"] == 12
+
+    saved = np.load(out / "digitized.npz")
+    assert saved["printed"].shape == (6, 12, 250) and saved["placed"].shape == (6, 12, 1000)
+    first = images.index[(images["id"] == 301) & (images["type"] == "0001")][0]
+    expected = printed_view(as_truth(signals[301])[None])[0]
+    np.testing.assert_allclose(saved["printed"][first], expected, atol=1e-4)
+    assert json.loads((out / "summary.json").read_text())["failed"] == 2
+    assert not (out / "work").exists()
+
+
+def test_without_matches_every_ecg_is_taken_up_to_the_limit():
+    table = pd.DataFrame({"fs": [500, 250, 1000]}, index=pd.Index([5, 6, 7], name="id"))
+    chosen = digitize_competition.select_ecgs(table, None, limit=2)
+    assert chosen.index.tolist() == [5, 6] and (chosen == -1).all()
