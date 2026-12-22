@@ -1,6 +1,6 @@
-"""Stage 3, step 1: describe the competition data and match its ECGs to PTB-XL records.
+"""Record matching: describe the competition data and match its ECGs to PTB-XL records.
 
-python -m ecg_fidelity.match_competition --data-dir data/ptbxl --out results/stage3_matching
+python -m ecg_fidelity.match_competition --data-dir data/ptbxl --out results/record_matching
 
 Runs on Kaggle with the competition data attached. Reports what the images and signals look
 like, which PTB-XL record each ECG came from, and how much training data the classifier keeps
@@ -28,7 +28,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--competition-dir", type=Path, help="default: found under /kaggle/input")
     parser.add_argument("--data-dir", type=Path, default=Path("data/ptbxl"))
-    parser.add_argument("--out", type=Path, default=Path("results/stage3_matching"))
+    parser.add_argument("--out", type=Path, default=Path("results/record_matching"))
     parser.add_argument("--min-correlation", type=float, default=0.95)
     parser.add_argument("--limit", type=int, help="use at most this many competition ECGs")
     return parser.parse_args(argv)

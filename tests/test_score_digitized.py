@@ -26,10 +26,14 @@ def test_centred_printed_view_takes_its_median_over_traced_samples_only():
     placed[0, 0, :100] = 1.0  # lead I traced for 1 s of its 2.5 s column, 1 mV above zero
     printed = np.nan_to_num(printed_view(placed.astype(np.float32)))
     inputs = score_digitized.trace_inputs(printed, placed)
-    np.testing.assert_allclose(inputs["printed"][0, 0, :100], 1.0)
-    np.testing.assert_allclose(inputs["printed_centred"][0, 0], 0.0)
+    np.testing.assert_allclose(inputs["printed_view"][0, 0, :100], 1.0)
+    np.testing.assert_allclose(inputs["printed_view_corrected"][0, 0], 0.0)
     assert not any(np.isnan(x).any() for x in inputs.values())
-    assert inputs["placed"].shape == (1, 12, 1000) and inputs["printed"].shape == (1, 12, 250)
+    assert inputs["full_grid"].shape == (1, 12, 1000) and inputs["printed_view"].shape == (
+        1,
+        12,
+        250,
+    )
 
 
 def perfect_traces(signal):
@@ -78,6 +82,7 @@ def scored(fake_ptbxl, tmp_path):  # noqa: F811
             "type": ["0001"] * 12 + ["0004"] * 13,
             "ecg_id": -1,
             "failed": [False] * 12 + [True] * 13,
+            "rescaled": [False] * 11 + [True] + [False] * 13,
             "snr_db": [30.0] * 12 + [0.0] * 13,
             "snr_db_centred": [31.0] * 12 + [0.0] * 13,
         }
@@ -89,7 +94,7 @@ def scored(fake_ptbxl, tmp_path):  # noqa: F811
         [
             "--digitized", str(digitized), "--models", str(models),
             "--matches", str(tmp_path / "matches.csv"), "--data-dir", str(root),
-            "--stage2", str(tmp_path / "missing.csv"), "--out", str(out),
+            "--simulated-errors", str(tmp_path / "missing.csv"), "--out", str(out),
             "--resamples", "20", "--device", "cpu",
         ]
     )  # fmt: skip
@@ -100,18 +105,20 @@ def test_scoring_run(scored):
     """A perfect digitizer scores what the true signal scores; every type is covered."""
     scores, out = scored
     perfect = scores[scores["type"] == "0001"].set_index("condition")
-    assert perfect.loc["layout_aware/printed", "auroc_change"] == 0
-    assert abs(perfect.loc["plain/placed", "auroc_change"]) < 0.05  # traces stored as float16
+    assert perfect.loc["layout_aware/as_traced", "auroc_change"] == 0
+    assert abs(perfect.loc["standard/as_traced", "auroc_change"]) < 0.05  # traces stored as float16
     assert (perfect["ecgs"] == 12).all() and (perfect["failed"] == 0).all()
-    assert perfect.loc["layout_aware/printed", "snr_db_median"] == 30
-    assert perfect.loc["layout_aware/printed_centred", "snr_db_median"] == 31
+    assert perfect.loc["layout_aware/as_traced", "snr_db_median"] == 30
+    assert perfect.loc["layout_aware/baseline_corrected", "snr_db_median"] == 31
 
-    assert set(scores["type"]) == {"0001", "0004", "all"}
-    assert len(scores) == 3 * len(score_digitized.CONDITIONS)
+    assert set(scores["type"]) == {"0001", "0004", "all", "all_rescaled", "all_not_rescaled"}
+    assert len(scores) == 5 * len(score_digitized.CONDITIONS)
+    pooled = scores.drop_duplicates("type").set_index("type")["images"]
+    assert (pooled["all_rescaled"], pooled["all_not_rescaled"]) == (1, 23)
     assert (scores.loc[scores["type"] == "0004", "failed"] == 12).all()
     assert (scores.loc[scores["type"] == "all", "images"] == 24).all()
     summary = json.loads((out / "summary.json").read_text())
     assert summary["images_left_out"] == 1 and summary["trial_run"]
     assert summary["reproduction_max_abs_difference"] < 1e-4
-    assert len(np.load(out / "predictions.npz")["layout_aware_printed"]) == 24
+    assert len(np.load(out / "predictions.npz")["layout_aware_as_traced"]) == 24
     assert (out / "auroc_by_image_type.png").exists() and (out / "auroc_change_vs_snr.png").exists()

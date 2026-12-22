@@ -1,6 +1,6 @@
-"""Stage 1: train and evaluate the diagnosis classifier on clean PTB-XL signals.
+"""Baseline classifier: train and evaluate diagnosis from clean PTB-XL signals.
 
-python -m ecg_fidelity.train_classifier --data-dir data/ptbxl --out results/stage1
+python -m ecg_fidelity.train_classifier --data-dir data/ptbxl --out results/baseline_classifier
 """
 
 import argparse
@@ -25,7 +25,7 @@ log = logging.getLogger(__name__)
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--data-dir", type=Path, default=Path("data/ptbxl"))
-    parser.add_argument("--out", type=Path, default=Path("results/stage1"))
+    parser.add_argument("--out", type=Path, default=Path("results/baseline_classifier"))
     parser.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2])
     parser.add_argument("--epochs", type=int, default=TrainConfig.epochs)
     parser.add_argument("--batch-size", type=int, default=TrainConfig.batch_size)

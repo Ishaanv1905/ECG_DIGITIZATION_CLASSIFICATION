@@ -1,7 +1,7 @@
-"""Stage 3, step 3: digitize the competition images with ECG-Digitiser and score the traces.
+"""Digitization: read the competition images with ECG-Digitiser and score the traces.
 
 python -m ecg_fidelity.digitize_competition --digitiser-dir ECG-Digitiser
-    --matches results/stage3_matching/matches.csv --out results/stage3_digitized
+    --matches results/record_matching/matches.csv --out results/digitized_images
 
 Runs on Kaggle with a GPU and the competition data attached. ECG-Digitiser (Krones et al.,
 winner of the PhysioNet Challenge 2024, BSD-2 licence) is used as published: its pretrained
@@ -163,9 +163,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--competition-dir", type=Path, help="default: found under /kaggle/input")
     parser.add_argument("--digitiser-dir", type=Path, default=Path("ECG-Digitiser"))
     parser.add_argument(
-        "--matches", type=Path, help="matches.csv from step 1; digitize only confident matches"
+        "--matches",
+        type=Path,
+        help="matches.csv from match_competition; digitize only confident matches",
     )
-    parser.add_argument("--out", type=Path, default=Path("results/stage3_digitized"))
+    parser.add_argument("--out", type=Path, default=Path("results/digitized_images"))
     parser.add_argument("--types", nargs="+", help="image types to digitize (default: all)")
     parser.add_argument("--limit", type=int, help="digitize at most this many ECGs")
     parser.add_argument("--batch", type=int, default=32, help="images segmented together")

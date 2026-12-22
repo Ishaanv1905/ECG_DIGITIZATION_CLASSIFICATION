@@ -1,13 +1,13 @@
-"""Stage 3, step 2: retrain without the competition's patients, for full and printed ECGs.
+"""Printout-aware training: retrain without the competition's patients, for printed ECGs.
 
-python -m ecg_fidelity.train_printout_models --matches results/stage3_matching/matches.csv
-    --data-dir data/ptbxl --out results/stage3_models
+python -m ecg_fidelity.train_printout_models --matches results/record_matching/matches.csv
+    --data-dir data/ptbxl --out results/printout_models
 
 Every patient behind a competition ECG is removed from training, validation and test, so the
-competition ECGs stay unseen. Two kinds of model are trained: the plain stage 1 recipe, and a
-layout-aware one that only ever sees the 2.5 s of each lead that a 3x4 printout shows. Both
-are scored on the PTB-XL test split and on the PTB-XL signals of the confidently matched
-competition ECGs, which is the score a perfect digitizer would reach.
+competition ECGs stay unseen. Two kinds of model are trained: a standard one with the baseline
+classifier's recipe, and a layout-aware one that only ever sees the 2.5 s of each lead that
+a 3x4 printout shows. Both are scored on the PTB-XL test split and on the PTB-XL signals of
+the confidently matched competition ECGs, which is the score a perfect digitizer would reach.
 """
 
 import argparse
@@ -34,25 +34,26 @@ from .training import TrainConfig, fit, predict, random_printed_views
 
 log = logging.getLogger(__name__)
 
-PLAIN, LAYOUT = "plain", "layout_aware"
+STANDARD, LAYOUT = "standard", "layout_aware"
 # Model kind -> the inputs it is scored on. "printout_zeroed" keeps the 10 s signal with the
-# unprinted parts set to zero, as in stage 2; "printed_view" keeps only the printed 2.5 s.
-CONDITIONS = {PLAIN: ("full", "printout_zeroed", "printed_view"), LAYOUT: ("printed_view",)}
+# unprinted parts set to zero, as in the simulated printout error; "printed_view" keeps only
+# the printed 2.5 s.
+CONDITIONS = {STANDARD: ("full", "printout_zeroed", "printed_view"), LAYOUT: ("printed_view",)}
 # (new, reference) pairs whose difference in macro AUROC gets a paired confidence interval.
 COMPARISONS = (
-    ((PLAIN, "printout_zeroed"), (PLAIN, "full")),
-    ((PLAIN, "printed_view"), (PLAIN, "full")),
-    ((LAYOUT, "printed_view"), (PLAIN, "full")),
-    ((LAYOUT, "printed_view"), (PLAIN, "printout_zeroed")),
+    ((STANDARD, "printout_zeroed"), (STANDARD, "full")),
+    ((STANDARD, "printed_view"), (STANDARD, "full")),
+    ((LAYOUT, "printed_view"), (STANDARD, "full")),
+    ((LAYOUT, "printed_view"), (STANDARD, "printout_zeroed")),
 )
 EVAL_SETS = ("test", "competition")
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--matches", type=Path, default=Path("results/stage3_matching/matches.csv"))
+    parser.add_argument("--matches", type=Path, default=Path("results/record_matching/matches.csv"))
     parser.add_argument("--data-dir", type=Path, default=Path("data/ptbxl"))
-    parser.add_argument("--out", type=Path, default=Path("results/stage3_models"))
+    parser.add_argument("--out", type=Path, default=Path("results/printout_models"))
     parser.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2])
     parser.add_argument("--epochs", type=int, default=TrainConfig.epochs)
     parser.add_argument("--batch-size", type=int, default=TrainConfig.batch_size)
@@ -130,7 +131,10 @@ def main(argv: list[str] | None = None) -> dict:
     # probabilities[kind][input][set] -> one array per seed.
     probabilities = {kind: {i: {} for i in CONDITIONS[kind]} for kind in CONDITIONS}
     history = []
-    for kind, augment, val_input in ((PLAIN, None, "full"), (LAYOUT, layout_views, "printed_view")):
+    for kind, augment, val_input in (
+        (STANDARD, None, "full"),
+        (LAYOUT, layout_views, "printed_view"),
+    ):
         for seed in args.seeds:
             log.info("training %s model, seed %d", kind, seed)
             model, seed_history = fit(

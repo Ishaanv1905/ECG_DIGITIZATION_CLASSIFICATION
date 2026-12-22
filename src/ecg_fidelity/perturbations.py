@@ -146,7 +146,7 @@ def snr_db(clean: np.ndarray, distorted: np.ndarray) -> float:
     """Mean per-lead signal-to-noise ratio of a distorted copy, in decibels.
 
     This is the per-lead SNR used to score digitizers in the PhysioNet Challenge 2024, so
-    stage 3 can place a real digitizer on the same axis. Leads with no error are skipped.
+    a real digitizer's output can be placed on the same axis. Leads with no error are skipped.
     """
     signal = np.sum(np.square(clean, dtype=np.float64), axis=2)
     error = np.sum(np.square(distorted.astype(np.float64) - clean), axis=2)

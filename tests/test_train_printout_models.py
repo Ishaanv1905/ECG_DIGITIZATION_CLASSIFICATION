@@ -70,16 +70,16 @@ def test_training_run_scores_both_models_on_both_sets(fake_ptbxl, tmp_path):
         ]
     )  # fmt: skip
     assert summary["sizes"]["competition"]["ecgs"] == 12
-    conditions = {"plain/full", "plain/printout_zeroed", "plain/printed_view",
+    conditions = {"standard/full", "standard/printout_zeroed", "standard/printed_view",
                   "layout_aware/printed_view"}  # fmt: skip
     for name in ("test", "competition"):
         assert set(summary["ensemble"][name]) == conditions
         assert len(summary["auroc_changes"][name]) == 4
         assert all(len(v) == 2 for v in summary["seed_macro_auroc"][name].values())
     assert sorted(p.name for p in out.glob("*.pt")) == [
-        "layout_aware_seed0.pt", "layout_aware_seed1.pt", "plain_seed0.pt", "plain_seed1.pt",
+        "layout_aware_seed0.pt", "layout_aware_seed1.pt", "standard_seed0.pt", "standard_seed1.pt",
     ]  # fmt: skip
     saved = np.load(out / "predictions.npz")
     assert saved["competition_layout_aware_printed_view"].shape == (12, 5)
     assert json.loads((out / "metrics.json").read_text())["config"]["jitter"] == 125
-    assert set(pd.read_csv(out / "history.csv")["model"]) == {"plain", "layout_aware"}
+    assert set(pd.read_csv(out / "history.csv")["model"]) == {"standard", "layout_aware"}

@@ -1,14 +1,14 @@
-"""Stage 3, step 4: how well do the classifiers do on ECGs read back from images?
+"""Real-image evaluation: how well do the classifiers do on ECGs read back from images?
 
-python -m ecg_fidelity.score_digitized --digitized results/stage3_digitized
-    --models results/stage3_models --matches results/stage3_matching/matches.csv
-    --data-dir data/ptbxl --out results/stage3_scores
+python -m ecg_fidelity.score_digitized --digitized results/digitized_images
+    --models results/printout_models --matches results/record_matching/matches.csv
+    --data-dir data/ptbxl --out results/digitized_scores
 
-Takes the traces ECG-Digitiser read from every competition image (step 3) and the models
-trained without the competition's patients (step 2), and scores the models on the traces,
-image type by image type. Each score is paired with the same models' score on the true
-PTB-XL signals of the same ECGs, which is what a perfect digitizer would reach, so the
-difference is the cost of digitizing alone.
+Takes the traces ECG-Digitiser read from every competition image (digitize_competition)
+and the models trained without the competition's patients (train_printout_models), and
+scores the models on the traces, image type by image type. Each score is paired with the
+same models' score on the true PTB-XL signals of the same ECGs, which is what a perfect
+digitizer would reach, so the difference is the cost of digitizing alone.
 
 Each model reads the traces in two ways: as traced, and with each lead's median removed,
 since a digitizer often places a trace at the wrong height. Everything runs on a CPU.
@@ -31,40 +31,43 @@ from .digitization import remove_baseline
 from .metrics import auroc_per_class, bootstrap_macro_auroc, bootstrap_macro_auroc_change
 from .model import ResNet1d
 from .perturbations import printed_view
-from .train_printout_models import LAYOUT, PLAIN, model_inputs
+from .train_printout_models import LAYOUT, STANDARD, model_inputs
 from .training import predict
 
 log = logging.getLogger(__name__)
 
-# Condition -> (model kind, input built from the traces, reference input from step 2). The
+# Condition -> (model kind, input built from the traces, reference input from training). The
 # reference is the same models on the true signal of the same ECG, cut the same way.
 CONDITIONS = {
-    "layout_aware/printed": (LAYOUT, "printed", "printed_view"),
-    "layout_aware/printed_centred": (LAYOUT, "printed_centred", "printed_view"),
-    "plain/placed": (PLAIN, "placed", "printout_zeroed"),
-    "plain/placed_centred": (PLAIN, "placed_centred", "printout_zeroed"),
+    "layout_aware/as_traced": (LAYOUT, "printed_view", "printed_view"),
+    "layout_aware/baseline_corrected": (LAYOUT, "printed_view_corrected", "printed_view"),
+    "standard/as_traced": (STANDARD, "full_grid", "printout_zeroed"),
+    "standard/baseline_corrected": (STANDARD, "full_grid_corrected", "printout_zeroed"),
 }
 ALL_TYPES = "all"
+# Pooled groups split by whether ECG-Digitiser squeezed the image into -1..1 mV, which it
+# does whenever any traced value is beyond 10 mV.
+RESCALED, NOT_RESCALED = "all_rescaled", "all_not_rescaled"
 # Below this many ECGs an AUROC says little, so figures are marked as a trial run.
 FEW_ECGS = 100
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--digitized", type=Path, default=Path("results/stage3_digitized"))
-    parser.add_argument("--models", type=Path, default=Path("results/stage3_models"))
-    parser.add_argument("--matches", type=Path, default=Path("results/stage3_matching/matches.csv"))
+    parser.add_argument("--digitized", type=Path, default=Path("results/digitized_images"))
+    parser.add_argument("--models", type=Path, default=Path("results/printout_models"))
+    parser.add_argument("--matches", type=Path, default=Path("results/record_matching/matches.csv"))
     parser.add_argument("--data-dir", type=Path, default=Path("data/ptbxl"))
     parser.add_argument(
-        "--stage2", type=Path, default=Path("results/stage2/robustness.csv"),
-        help="stage 2 results to draw for comparison; skipped if missing",
+        "--simulated-errors", type=Path, default=Path("results/simulated_errors/robustness.csv"),
+        help="simulated-error results to draw for comparison; skipped if missing",
     )  # fmt: skip
-    parser.add_argument("--out", type=Path, default=Path("results/stage3_scores"))
+    parser.add_argument("--out", type=Path, default=Path("results/digitized_scores"))
     parser.add_argument("--resamples", type=int, default=1000, help="bootstrap resamples")
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument(
         "--skip-check", action="store_true",
-        help="do not check that the models reproduce step 2's predictions (needs PTB-XL)",
+        help="do not check that the models reproduce their saved predictions (needs PTB-XL)",
     )  # fmt: skip
     return parser.parse_args(argv)
 
@@ -88,16 +91,17 @@ def trace_inputs(printed: np.ndarray, placed: np.ndarray) -> dict[str, np.ndarra
     """The model inputs built from traces, shaped (images, leads, samples) with no NaN.
 
     ``placed`` is each image's traces on the 10 s grid with NaN where nothing was traced;
-    ``printed`` is its printed view as step 3 saved it, with those gaps already at 0 mV.
+    ``printed`` is its printed view as digitize_competition saved it, with those gaps already
+    at 0 mV.
     Medians are taken over traced samples only, and gaps become 0 mV afterwards.
     """
     placed = placed.astype(np.float32)
     gaps = np.isnan(printed_view(placed))
     return {
-        "printed": printed,
-        "printed_centred": np.nan_to_num(remove_baseline(np.where(gaps, np.nan, printed))),
-        "placed": np.nan_to_num(placed),
-        "placed_centred": np.nan_to_num(remove_baseline(placed)),
+        "printed_view": printed,
+        "printed_view_corrected": np.nan_to_num(remove_baseline(np.where(gaps, np.nan, printed))),
+        "full_grid": np.nan_to_num(placed),
+        "full_grid_corrected": np.nan_to_num(remove_baseline(placed)),
     }
 
 
@@ -126,7 +130,7 @@ def check_reproduction(
     ecg_ids: np.ndarray,
     crop: int,
 ) -> float:
-    """Largest difference between the models' predictions now and those step 2 saved.
+    """Largest difference between the models' predictions now and those saved in training.
 
     Recomputed from the PTB-XL signals, so wrong or mismatched weights fail loudly here
     instead of quietly shifting every score.
@@ -196,15 +200,25 @@ def score_all(
     thresholds: dict[str, np.ndarray],
     resamples: int,
 ) -> pd.DataFrame:
-    """One row per image type and condition, plus every type pooled as "all"."""
+    """One row per image type and condition, plus pooled groups.
+
+    The pooled groups are every image ("all"), and every image split by whether the
+    digitizer rescaled it.
+    """
     types = sorted(images["type"].unique())
+    rescaled = images["rescaled"].to_numpy(bool)
     groups = [(kind, (images["type"] == kind).to_numpy()) for kind in types]
-    groups.append((ALL_TYPES, np.ones(len(images), dtype=bool)))
+    groups += [
+        (ALL_TYPES, np.ones(len(images), dtype=bool)),
+        (RESCALED, rescaled),
+        (NOT_RESCALED, ~rescaled),
+    ]
+    groups = [(group, mask) for group, mask in groups if mask.any()]
     rows = []
     for group, mask in groups:
         part = images[mask]
         for name in CONDITIONS:
-            snr = "snr_db_centred" if name.endswith("centred") else "snr_db"
+            snr = "snr_db_centred" if name.endswith("baseline_corrected") else "snr_db"
             rows.append(
                 {
                     "type": group,
@@ -224,26 +238,29 @@ def score_all(
                 )  # fmt: skip
             )
             log.info(
-                "%-5s %-29s SNR %6.1f dB  AUROC %.3f vs %.3f on true signals (change %+.3f)",
+                "%-16s %-31s SNR %6.1f dB  AUROC %.3f vs %.3f on true signals (change %+.3f)",
                 group, name, rows[-1]["snr_db_median"], rows[-1]["macro_auroc"],
                 rows[-1]["reference_macro_auroc"], rows[-1]["auroc_change"],
             )  # fmt: skip
     return pd.DataFrame(rows)
 
 
-def plot(scores: pd.DataFrame, stage2: pd.DataFrame | None, out: Path, trial: bool) -> None:
+def plot(scores: pd.DataFrame, simulated: pd.DataFrame | None, out: Path, trial: bool) -> None:
     import matplotlib
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
     note = " (trial run: too few ECGs to be meaningful)" if trial else ""
-    by_type = scores[scores["type"] != ALL_TYPES]
+    by_type = scores[~scores["type"].isin([ALL_TYPES, RESCALED, NOT_RESCALED])]
     types = sorted(by_type["type"].unique())
     positions = np.arange(len(types))
 
     fig, axes = plt.subplots(1, 2, figsize=(14, 5), sharey=True)
-    panels = {LAYOUT: "layout-aware model, printed 2.5 s per lead", PLAIN: "plain model, 10 s grid"}
+    panels = {
+        LAYOUT: "layout-aware model, printed 2.5 s per lead",
+        STANDARD: "standard model, 10 s grid",
+    }
     for ax, (kind, title) in zip(axes, panels.items(), strict=True):
         names = [name for name, (k, _, _) in CONDITIONS.items() if k == kind]
         for offset, name in zip((-0.15, 0.15), names, strict=True):
@@ -252,7 +269,7 @@ def plot(scores: pd.DataFrame, stage2: pd.DataFrame | None, out: Path, trial: bo
                 rows["macro_auroc"] - rows["macro_auroc_ci_low"],
                 rows["macro_auroc_ci_high"] - rows["macro_auroc"],
             ]
-            label = "median removed" if name.endswith("centred") else "as traced"
+            label = "baseline corrected" if name.endswith("baseline_corrected") else "as traced"
             ax.errorbar(positions + offset, rows["macro_auroc"], yerr=error, fmt="o",
                         capsize=3, label=label)  # fmt: skip
         reference = by_type[by_type["condition"] == names[0]].set_index("type").loc[types]
@@ -270,11 +287,13 @@ def plot(scores: pd.DataFrame, stage2: pd.DataFrame | None, out: Path, trial: bo
     plt.close(fig)
 
     fig, ax = plt.subplots(figsize=(9, 5.5))
-    if stage2 is not None:
-        controlled = stage2[stage2["model"].eq("resnet1d_ensemble") & stage2["family"].ne("clean")]
+    if simulated is not None:
+        controlled = simulated[
+            simulated["model"].eq("resnet1d_ensemble") & simulated["family"].ne("clean")
+        ]
         controlled = controlled[np.isfinite(controlled["snr_db"])]
         ax.plot(controlled["snr_db"], controlled["auroc_change"], "o", color="0.8",
-                label="stage 2: controlled errors (PTB-XL test, full 10 s)")  # fmt: skip
+                label="simulated errors (PTB-XL test, full 10 s)")  # fmt: skip
     for name in CONDITIONS:
         rows = by_type[by_type["condition"] == name]
         error = [
@@ -283,7 +302,7 @@ def plot(scores: pd.DataFrame, stage2: pd.DataFrame | None, out: Path, trial: bo
         ]
         handle = ax.errorbar(rows["snr_db_median"], rows["auroc_change"], yerr=error, fmt="o",
                              capsize=2, label=name.replace("_", " "))  # fmt: skip
-        if name == "layout_aware/printed":
+        if name == "layout_aware/as_traced":
             for _, row in rows.iterrows():
                 ax.annotate(row["type"], (row["snr_db_median"], row["auroc_change"]), fontsize=7,
                             xytext=(4, 4), textcoords="offset points",
@@ -291,7 +310,7 @@ def plot(scores: pd.DataFrame, stage2: pd.DataFrame | None, out: Path, trial: bo
     ax.axhline(0, color="k", lw=1)
     ax.set_xlabel("median SNR of the traces against the true signal (dB)")
     ax.set_ylabel("change in macro AUROC from the true signal")
-    ax.set_title(f"Real digitization errors on the stage 2 axis{note}")
+    ax.set_title(f"Real digitization errors next to simulated ones{note}")
     ax.legend(fontsize=8)
     fig.tight_layout()
     fig.savefig(out / "auroc_change_vs_snr.png", dpi=150)
@@ -321,15 +340,15 @@ def main(argv: list[str] | None = None) -> pd.DataFrame:
     rows = pd.Index(saved_ids).get_indexer(images["ecg_id"])
     y = saved["competition_labels"][rows]
 
-    models = {kind: load_models(args.models, kind, args.device) for kind in (PLAIN, LAYOUT)}
+    models = {kind: load_models(args.models, kind, args.device) for kind in (STANDARD, LAYOUT)}
     reproduction = None
     if not args.skip_check:
         reproduction = check_reproduction(
             models, saved, args.data_dir, images["ecg_id"].unique(), crop
         )
-        log.info("largest difference from step 2 predictions: %.2e", reproduction)
+        log.info("largest difference from saved predictions: %.2e", reproduction)
         if reproduction > 1e-2:
-            raise ValueError("models do not reproduce step 2 predictions; check --models")
+            raise ValueError("models do not reproduce their saved predictions; check --models")
 
     probabilities = predict_traces(
         models, digitized["printed"][keep], digitized["placed"][keep], crop
@@ -343,8 +362,8 @@ def main(argv: list[str] | None = None) -> pd.DataFrame:
     scores = score_all(images, probabilities, references, y, thresholds, args.resamples)
     scores.to_csv(args.out / "scores.csv", index=False)
     trial = images["ecg_id"].nunique() < FEW_ECGS
-    stage2 = pd.read_csv(args.stage2) if args.stage2.exists() else None
-    plot(scores, stage2, args.out, trial)
+    simulated = pd.read_csv(args.simulated_errors) if args.simulated_errors.exists() else None
+    plot(scores, simulated, args.out, trial)
     np.savez_compressed(
         args.out / "predictions.npz",
         id=images["id"].to_numpy(),
@@ -363,7 +382,7 @@ def main(argv: list[str] | None = None) -> pd.DataFrame:
             name: {"model": kind, "input": i, "reference_input": ref}
             for name, (kind, i, ref) in CONDITIONS.items()
         },
-        "thresholds": "chosen on PTB-XL validation data in step 2, per model and input",
+        "thresholds": "chosen on PTB-XL validation data in training, per model and input",
         "reproduction_max_abs_difference": reproduction,
         "bootstrap_resamples": args.resamples,
         "environment": {

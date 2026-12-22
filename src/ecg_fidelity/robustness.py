@@ -1,10 +1,11 @@
-"""Stage 2: how much does each kind of controlled signal error lower diagnostic accuracy?
+"""Simulated digitization errors: how much does each kind lower diagnostic accuracy?
 
-python -m ecg_fidelity.robustness --stage1 results/stage1 --data-dir data/ptbxl --out results/stage2
+python -m ecg_fidelity.robustness --classifier results/baseline_classifier
+    --data-dir data/ptbxl --out results/simulated_errors
 
-Takes the models trained in stage 1, distorts the clean test ECGs with every perturbation
+Takes the baseline classifier's models, distorts the clean test ECGs with every perturbation
 family at every severity, and scores the same models again. Only the test split is used,
-and thresholds stay the ones stage 1 chose on validation data, as a deployed model's would.
+and thresholds stay the ones chosen on validation data in training, as a deployed model's would.
 """
 
 import argparse
@@ -32,9 +33,12 @@ ENSEMBLE = "resnet1d_ensemble"
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--stage1", type=Path, default=Path("results/stage1"))
+    parser.add_argument(
+        "--classifier", type=Path, default=Path("results/baseline_classifier"),
+        help="output folder of train_classifier",
+    )  # fmt: skip
     parser.add_argument("--data-dir", type=Path, default=Path("data/ptbxl"))
-    parser.add_argument("--out", type=Path, default=Path("results/stage2"))
+    parser.add_argument("--out", type=Path, default=Path("results/simulated_errors"))
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--resamples", type=int, default=1000, help="bootstrap resamples")
     parser.add_argument("--seed", type=int, default=0, help="seed for the random errors")
@@ -44,14 +48,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def load_models(stage1: Path, device: str) -> dict[str, ResNet1d]:
+def load_models(folder: Path, device: str) -> dict[str, ResNet1d]:
     models = {}
-    for path in sorted(stage1.glob("resnet1d_seed*.pt")):
+    for path in sorted(folder.glob("resnet1d_seed*.pt")):
         model = ResNet1d()
         model.load_state_dict(torch.load(path, map_location=device, weights_only=True))
         models[path.stem] = model.to(device).eval()
     if not models:
-        raise FileNotFoundError(f"no resnet1d_seed*.pt files in {stage1}")
+        raise FileNotFoundError(f"no resnet1d_seed*.pt files in {folder}")
     return models
 
 
@@ -183,8 +187,8 @@ def main(argv: list[str] | None = None) -> pd.DataFrame:
     args.out.mkdir(parents=True, exist_ok=True)
     started = time.time()
 
-    stage1 = json.loads((args.stage1 / "metrics.json").read_text())
-    saved = np.load(args.stage1 / "predictions.npz")
+    trained = json.loads((args.classifier / "metrics.json").read_text())
+    saved = np.load(args.classifier / "predictions.npz")
     test_ids = saved["test_ecg_id"]
     if args.limit:
         test_ids = test_ids[: args.limit]
@@ -192,42 +196,42 @@ def main(argv: list[str] | None = None) -> pd.DataFrame:
     ptbxl.download_metadata(args.data_dir)
     records = ptbxl.load_records(args.data_dir).loc[test_ids]
     if not (records["split"] == "test").all():
-        raise ValueError("stage 1 test ECGs are not all in the test split")
+        raise ValueError("the classifier's test ECGs are not all in the test split")
     ptbxl.download_signals(args.data_dir, records)
     x = ptbxl.load_signals(args.data_dir, records)
     y = records[list(ptbxl.SUPERCLASSES)].to_numpy(dtype=np.float32)
     if not np.array_equal(y, saved["test_labels"][: len(y)]):
-        raise ValueError("labels differ from the ones stage 1 was scored on")
+        raise ValueError("labels differ from the ones the classifier was scored on")
     patients = records["patient_id"].to_numpy()
 
-    models = load_models(args.stage1, args.device)
+    models = load_models(args.classifier, args.device)
     names = [*models, ENSEMBLE]
     thresholds = {
         name: np.array(
-            [stage1["test"][name]["per_class"][c]["threshold"] for c in ptbxl.SUPERCLASSES]
+            [trained["test"][name]["per_class"][c]["threshold"] for c in ptbxl.SUPERCLASSES]
         )
         for name in names
     }
-    crop = stage1["config"]["crop"]
+    crop = trained["config"]["crop"]
 
-    # The models must reproduce stage 1's own test predictions before anything is distorted.
+    # The models must reproduce their own saved test predictions before anything is distorted.
     clean = predict_all(models, x, crop)
     reproduction_error = max(
         float(np.abs(clean[name] - saved[f"test_{name}"][: len(y)]).max()) for name in names
     )
-    log.info("largest difference from stage 1 predictions: %.2e", reproduction_error)
+    log.info("largest difference from saved predictions: %.2e", reproduction_error)
     if reproduction_error > 1e-2:
-        raise ValueError("models do not reproduce stage 1 predictions; check --stage1")
+        raise ValueError("models do not reproduce their saved predictions; check --classifier")
 
     results = evaluate_conditions(
         models, x, y, patients, thresholds, crop, args.seed, args.resamples
     )
     results.to_csv(args.out / "robustness.csv", index=False)
-    smoke_test = bool(stage1["smoke_test"] or args.limit)
+    smoke_test = bool(trained["smoke_test"] or args.limit)
     plot(results, args.out, smoke_test)
     summary = {
         "smoke_test": smoke_test,
-        "stage1": str(args.stage1),
+        "classifier": str(args.classifier),
         "test_ecgs": len(y),
         "error_seed": args.seed,
         "bootstrap_resamples": args.resamples,
