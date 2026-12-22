@@ -219,6 +219,7 @@ class FakePredictor:
 
 
 def test_digitiser_adapter_straightens_shrinks_and_survives_bad_images(tmp_path):
+    pytest.importorskip("torchvision", reason="reading images needs torchvision")
     from PIL import Image
 
     Image.new("RGB", (4000, 3000), "white").save(tmp_path / "photo.png")
