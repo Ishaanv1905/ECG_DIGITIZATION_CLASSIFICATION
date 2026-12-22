@@ -1,6 +1,6 @@
-# ECG Digitization Fidelity
+# ECG Digitization Robustness
 
-[![CI](https://github.com/Ishaanv1905/ECG_DIGITIZATION_CLASSIFICATION/actions/workflows/ci.yml/badge.svg)](https://github.com/Ishaanv1905/ECG_DIGITIZATION_CLASSIFICATION/actions/workflows/ci.yml)
+[![CI](https://github.com/Ishaanv1905/ecg-digitization-robustness/actions/workflows/ci.yml/badge.svg)](https://github.com/Ishaanv1905/ecg-digitization-robustness/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)
 
@@ -213,8 +213,8 @@ the digitizer squeezed into ±1 mV because a traced value exceeded 10 mV.
 Requires Python 3.11 or newer. PTB-XL is downloaded automatically on first use.
 
 ```bash
-git clone https://github.com/Ishaanv1905/ECG_DIGITIZATION_CLASSIFICATION.git
-cd ECG_DIGITIZATION_CLASSIFICATION
+git clone https://github.com/Ishaanv1905/ecg-digitization-robustness.git
+cd ecg-digitization-robustness
 pip install -e ".[dev]"
 ```
 

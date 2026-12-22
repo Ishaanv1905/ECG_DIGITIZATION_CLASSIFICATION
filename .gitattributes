@@ -1,0 +1,2 @@
+# The Kaggle notebooks are generated from src/ by scripts/build_kaggle_notebook.py.
+notebooks/*.ipynb linguist-generated=true
