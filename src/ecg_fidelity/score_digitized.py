@@ -18,6 +18,7 @@ import argparse
 import json
 import logging
 import platform
+import textwrap
 import time
 from pathlib import Path
 
@@ -27,6 +28,7 @@ import torch
 from sklearn.metrics import f1_score
 
 from . import ptbxl
+from .competition import IMAGE_TYPES
 from .digitization import remove_baseline
 from .metrics import auroc_per_class, bootstrap_macro_auroc, bootstrap_macro_auroc_change
 from .model import ResNet1d
@@ -253,10 +255,12 @@ def plot(scores: pd.DataFrame, simulated: pd.DataFrame | None, out: Path, trial:
 
     note = " (trial run: too few ECGs to be meaningful)" if trial else ""
     by_type = scores[~scores["type"].isin([ALL_TYPES, RESCALED, NOT_RESCALED])]
-    types = sorted(by_type["type"].unique())
+    present = set(by_type["type"])
+    types = [kind for kind in IMAGE_TYPES if kind in present] + sorted(present - set(IMAGE_TYPES))
+    labels = [textwrap.fill(f"{IMAGE_TYPES.get(kind, kind)} ({kind})", 15) for kind in types]
     positions = np.arange(len(types))
 
-    fig, axes = plt.subplots(1, 2, figsize=(14, 5), sharey=True)
+    fig, axes = plt.subplots(2, 1, figsize=(13, 10), sharey=True)
     panels = {
         LAYOUT: "layout-aware model, printed 2.5 s per lead",
         STANDARD: "standard model, 10 s grid",
@@ -276,7 +280,7 @@ def plot(scores: pd.DataFrame, simulated: pd.DataFrame | None, out: Path, trial:
         ax.plot(positions, reference["reference_macro_auroc"], "k_", ms=20, mew=2,
                 label="true signal (perfect digitizer)")  # fmt: skip
         ax.axhline(0.5, color="0.6", lw=1, ls=":")
-        ax.set_xticks(positions, types)
+        ax.set_xticks(positions, labels, fontsize=8)
         ax.set_xlabel("competition image type")
         ax.set_title(title)
         ax.legend(fontsize=8, loc="lower left")
@@ -294,17 +298,20 @@ def plot(scores: pd.DataFrame, simulated: pd.DataFrame | None, out: Path, trial:
         controlled = controlled[np.isfinite(controlled["snr_db"])]
         ax.plot(controlled["snr_db"], controlled["auroc_change"], "o", color="0.8",
                 label="simulated errors (PTB-XL test, full 10 s)")  # fmt: skip
-    for name in CONDITIONS:
+    # The layout-aware model only: it is the one that reaches the perfect-digitizer score.
+    for name in [name for name, (kind, _, _) in CONDITIONS.items() if kind == LAYOUT]:
         rows = by_type[by_type["condition"] == name]
         error = [
             rows["auroc_change"] - rows["auroc_change_ci_low"],
             rows["auroc_change_ci_high"] - rows["auroc_change"],
         ]
+        label = "layout-aware model, " + name.split("/")[1].replace("_", " ")
         handle = ax.errorbar(rows["snr_db_median"], rows["auroc_change"], yerr=error, fmt="o",
-                             capsize=2, label=name.replace("_", " "))  # fmt: skip
+                             capsize=2, label=label)  # fmt: skip
         if name == "layout_aware/as_traced":
             for _, row in rows.iterrows():
-                ax.annotate(row["type"], (row["snr_db_median"], row["auroc_change"]), fontsize=7,
+                where = (row["snr_db_median"], row["auroc_change"])
+                ax.annotate(IMAGE_TYPES.get(row["type"], row["type"]), where, fontsize=7,
                             xytext=(4, 4), textcoords="offset points",
                             color=handle[0].get_color())  # fmt: skip
     ax.axhline(0, color="k", lw=1)

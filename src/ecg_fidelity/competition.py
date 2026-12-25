@@ -17,6 +17,20 @@ from .ptbxl import LEADS, N_SAMPLES, SAMPLING_RATE
 
 SLUG = "physionet-ecg-image-digitization"
 
+# Image type code -> what the competition's data description says the image is, shortened.
+# Ordered from the clean render through scans to phone photos.
+IMAGE_TYPES = {
+    "0001": "clean render",
+    "0003": "colour scan",
+    "0004": "black-and-white scan",
+    "0011": "mouldy print, colour scan",
+    "0012": "mouldy print, b/w scan",
+    "0005": "phone photo of print",
+    "0006": "phone photo of laptop screen",
+    "0009": "phone photo, stained and soaked",
+    "0010": "phone photo, heavily damaged",
+}
+
 
 def find_competition_dir(root: Path = Path("/kaggle/input")) -> Path:
     """Locate the attached competition data: the folder holding train.csv and train/."""
