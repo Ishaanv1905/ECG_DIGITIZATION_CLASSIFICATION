@@ -4,11 +4,13 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)
 
-A study of how much diagnostic accuracy a deep-learning ECG classifier loses when its input is not
-a recorded signal but a signal *digitized* from an image of a paper ECG. It combines a controlled
-robustness analysis on the PTB-XL dataset with an end-to-end evaluation on 7,785 images of ECG
-printouts, from clean renders to scans and phone photos, digitized by the winning method of the
-PhysioNet Challenge 2024.
+How much diagnostic accuracy does a deep-learning ECG classifier lose when its input is not a
+recorded signal but a signal *digitized* from an image of a paper ECG? This study answers that in
+two ways:
+
+- **Controlled analysis:** seven simulated digitization errors applied to the PTB-XL dataset.
+- **End-to-end evaluation:** 7,785 real images of ECG printouts, from clean renders to scans and
+  phone photos, digitized by the winning method of the PhysioNet Challenge 2024.
 
 ## Contents
 
@@ -26,27 +28,23 @@ PhysioNet Challenge 2024.
 
 ## The problem
 
-An **electrocardiogram (ECG)** records the electrical activity of the heart. The standard clinical
-ECG is a **12-lead** recording: twelve voltage-over-time signals, each viewing the heart from a
-different angle, usually 10 seconds long. Deep-learning classifiers trained on such signals can
-detect conditions like myocardial infarction (heart attack) or conduction disorders with high
-accuracy.
+- **The ECG.** An electrocardiogram records the electrical activity of the heart. The standard
+  clinical ECG has **12 leads**: twelve voltage-over-time signals, each viewing the heart from a
+  different angle, usually 10 seconds long.
+- **Classifiers need the signal.** Deep-learning models trained on these signals detect conditions
+  such as myocardial infarction (heart attack) or conduction disorders with high accuracy.
+- **Many ECGs exist only on paper.** Hospital archives and clinics with older machines often keep
+  ECGs only as printouts or images of them.
+- **Digitization recovers the signal.** A digitizer locates the grid and the traces in an image and
+  converts each trace back into millivolts over time. The result is never exact.
+- **The printout is incomplete.** The standard **3x4 layout** shows the twelve leads in three rows
+  and four columns of 2.5 s each, so every lead appears for only 2.5 of its 10 seconds. A 13th
+  strip, the **rhythm strip**, repeats lead II in full.
+- **The usual benchmark misses the point.** Digitizers are ranked by the **signal-to-noise ratio
+  (SNR)** between recovered and true signal. SNR measures how similar the signals look, not
+  whether a classifier still reaches the right diagnosis.
 
-Those classifiers need the digital signal. Yet a large share of the world's ECGs, in hospital
-archives and in clinics with older machines, exist only as **paper printouts** or images of them.
-Recovering the signal from an image is called **ECG digitization**: a digitizer locates the grid
-and the traces in the image and converts each trace back into millivolts over time.
-
-Digitization is imperfect, and it starts from incomplete information. The standard **3x4 printout
-layout** arranges the twelve leads in three rows and four columns of 2.5 seconds each, so every
-lead is shown for only 2.5 of its 10 seconds. A 13th strip along the bottom, the **rhythm strip**,
-repeats lead II in full.
-
-Digitizers are usually benchmarked by the **signal-to-noise ratio (SNR)** between the recovered and
-the true signal. SNR measures how *similar* the signals look, not whether a classifier reading the
-recovered signal still reaches the right diagnosis. A small error in a diagnostically important
-place can matter more than a large error elsewhere. This project measures the diagnostic cost of
-digitization directly.
+This project measures the **diagnostic cost of digitization** directly.
 
 ## Research questions
 
@@ -58,32 +56,40 @@ digitization directly.
 
 ## Data
 
-**[PTB-XL 1.0.3](https://physionet.org/content/ptb-xl/1.0.3/)** is the main dataset: 21,388
-clinical 12-lead ECGs of 10 s with cardiologist-annotated diagnoses, used at 100 Hz. Each ECG is
-labelled with one or more of five **diagnostic superclasses**: normal (NORM), myocardial infarction
-(MI), ST/T change (STTC), conduction disturbance (CD) and hypertrophy (HYP). This makes the task
-**multi-label classification**. The dataset's recommended folds give a patient-disjoint split:
-folds 1-8 for training, 9 for validation and 10 for testing.
+### PTB-XL (signals and diagnoses)
 
-**Real ECG images** come from the Kaggle competition
-[PhysioNet - Digitization of ECG Images](https://www.kaggle.com/competitions/physionet-ecg-image-digitization)
-(October 2025 to January 2026), whose goal was to reconstruct ECG signals from images. Its training
-set contains 977 ECGs. Each comes with its true signal and nine images of the same 3x4 printout: one
-clean computer render and eight versions degraded in different ways, from colour and black-and-white
-scans to mouldy paper, stains, physical damage and mobile-phone photos. Scoring a classifier on
-each kind of image separately shows which kinds of degradation it can tolerate.
+- **[PTB-XL 1.0.3](https://physionet.org/content/ptb-xl/1.0.3/)**: 21,388 clinical 12-lead ECGs of
+  10 s with cardiologist-annotated diagnoses, used at 100 Hz.
+- **Labels:** five **diagnostic superclasses**, normal (NORM), myocardial infarction (MI), ST/T
+  change (STTC), conduction disturbance (CD) and hypertrophy (HYP). An ECG can have several, so
+  the task is **multi-label classification**.
+- **Split:** the dataset's recommended patient-disjoint folds: 1-8 for training, 9 for validation,
+  10 for testing.
 
-The competition provides signals and images but no diagnoses. Its ECGs, however, come from PTB-XL,
-so **record matching** recovers the diagnosis: each competition signal is correlated with PTB-XL
-recordings, and confident matches (correlation of at least 0.95) inherit the PTB-XL labels and
-patient ID. 885 of the 977 ECGs match confidently (median correlation 0.990, against a median of
-0.41 for the second-best record), and 865 of those have a diagnosis. These 865 ECGs, 7,785 images
-in total, are called the **competition set** below; the competition's training data serves here as
-a benchmark for digitization.
+### Kaggle competition images
+
+- **Source:** the Kaggle competition
+  [PhysioNet - Digitization of ECG Images](https://www.kaggle.com/competitions/physionet-ecg-image-digitization)
+  (October 2025 to January 2026), whose goal was to reconstruct ECG signals from images.
+- **Content:** 977 training ECGs, each with its true signal and **nine images of the same 3x4
+  printout**.
+- **Image types:** one clean computer render and eight versions degraded in different ways, from
+  colour and black-and-white scans to mouldy paper, stains, physical damage and phone photos.
+  Scoring each type separately shows which degradations a classifier can tolerate.
+
+### Record matching
+
+- **The gap:** the competition provides signals and images but no diagnoses.
+- **The fix:** its ECGs come from PTB-XL, so each competition signal is correlated with PTB-XL
+  recordings. Confident matches (correlation of at least 0.95) inherit the PTB-XL labels and
+  patient ID.
+- **Result:** 885 of 977 ECGs match confidently (median correlation 0.990, against 0.41 for the
+  second-best record), and 865 of those have a diagnosis.
+- These 865 ECGs, **7,785 images** in total, are called the **competition set** below.
 
 ## Method
 
-The study has four parts. Each is a command-line module in `src/ecg_fidelity/`.
+The study has four parts, each a command-line module in `src/ecg_fidelity/`.
 
 ```mermaid
 flowchart LR
@@ -100,51 +106,50 @@ flowchart LR
 
 ### 1. Baseline classifier
 
-A **1D residual network (ResNet)** with six residual blocks (64, 128 and 256 channels, kernel size
-7), global average and max pooling, and a linear output layer with one sigmoid per class. Inputs
-are scaled by one global mean and standard deviation rather than per ECG, because absolute voltage
-carries diagnostic information (hypertrophy is diagnosed largely from amplitude). The network is
-trained for 30 epochs on random 2.5 s windows with AdamW and a one-cycle learning-rate schedule;
-at test time, predictions are averaged over half-overlapping 2.5 s windows. Three random seeds
-are trained and averaged into an **ensemble**. A prevalence baseline and logistic regression on
-handcrafted features serve as reference points.
+- **Architecture:** a **1D residual network (ResNet)** with six residual blocks (64, 128 and 256
+  channels, kernel size 7), global average and max pooling, and one sigmoid output per class.
+- **Normalisation:** one global mean and standard deviation, not per ECG, because absolute voltage
+  carries diagnostic information (hypertrophy is diagnosed largely from amplitude).
+- **Training:** 30 epochs on random 2.5 s windows, AdamW with a one-cycle learning-rate schedule.
+- **Inference:** predictions averaged over half-overlapping 2.5 s windows.
+- **Ensemble:** three random seeds, averaged.
+- **Reference points:** a prevalence baseline and logistic regression on handcrafted features.
 
 ### 2. Simulated digitization errors
 
-The clean test ECGs are distorted by seven error families that imitate specific digitizer failures,
-each at several severities, and the trained classifier is scored again **without retraining**:
-white noise, baseline wander, amplitude scaling, lead misalignment, low-pass filtering, missing
-segments, and the printout layout itself (everything outside the printed 2.5 s blanked to zero).
-For each condition the SNR of the distorted signals is recorded, which places every error on the
-axis digitizers are ranked by.
+- The clean test ECGs are distorted by **seven error families**, each imitating a specific digitizer
+  failure at several severities: white noise, baseline wander, amplitude scaling, lead
+  misalignment, low-pass filtering, missing segments, and the printout layout itself (everything
+  outside the printed 2.5 s set to zero).
+- The trained classifier is scored again **without retraining**.
+- The SNR of every condition is recorded, placing each error on the axis digitizers are ranked by.
 
 ### 3. Printout-aware training
 
-Two models are retrained after removing every patient who appears in the competition set from
-training, validation and test data (968 patients), so the competition ECGs are unseen:
-
-- a **standard model**, trained on full 10 s signals with the baseline recipe;
-- a **layout-aware model**, trained only on the **printed view**: the 2.5 s of each lead that a
-  3x4 printout shows, stacked into a 12 x 2.5 s input. As augmentation, the window of each printout
-  column is shifted randomly by up to 1.25 s, with leads of the same column sharing a window as on
-  paper.
+- **Unseen test data:** every patient in the competition set (968 patients) is removed from
+  training, validation and test data.
+- **Standard model:** trained on full 10 s signals with the baseline recipe.
+- **Layout-aware model:** trained only on the **printed view**, the 2.5 s of each lead that a 3x4
+  printout shows, stacked into a 12 x 2.5 s input.
+- **Augmentation:** the window of each printout column is shifted randomly by up to 1.25 s; leads
+  in the same column share a window, as on paper.
 
 ### 4. Real-image evaluation
 
-Every image of the competition set is digitized with
-[ECG-Digitiser](https://github.com/felixkrones/ECG-Digitiser) (Krones et al., winner of the
-PhysioNet Challenge 2024): Hough-transform rotation correction, nnU-Net segmentation of the twelve
-lead traces, and vectorisation of each trace into millivolts at 500 Hz. The traces are resampled to
-100 Hz and placed at their printed positions on the 10 s time grid. Both models then classify
-them, in two variants:
-
-- **as traced**, exactly as the digitizer returned them;
-- **baseline-corrected**, with each lead's median voltage subtracted, which removes the constant
-  vertical offset a digitizer introduces when it places a trace at the wrong height.
-
-Every score is **paired** with the same model's score on the true PTB-XL signals of the same ECGs,
-which is what a perfect digitizer would achieve. The difference is the diagnostic cost of
-digitization alone.
+- **Digitizer:** [ECG-Digitiser](https://github.com/felixkrones/ECG-Digitiser) (Krones et al.,
+  winner of the PhysioNet Challenge 2024).
+  - Hough-transform rotation correction
+  - nnU-Net segmentation of the twelve lead traces
+  - vectorisation of each trace into millivolts at 500 Hz
+- **Placement:** traces are resampled to 100 Hz and placed at their printed positions on the 10 s
+  time grid.
+- **Two variants** are classified by both models:
+  - **as traced**, exactly as the digitizer returned them;
+  - **baseline-corrected**, with each lead's median voltage subtracted, removing the constant
+    offset a digitizer introduces when it places a trace at the wrong height.
+- **Paired comparison:** every score is paired with the same model's score on the true PTB-XL
+  signals of the same ECGs, i.e. what a perfect digitizer would achieve. The difference is the
+  cost of digitization alone.
 
 ### Evaluation protocol
 
@@ -178,9 +183,10 @@ On the PTB-XL test fold (2,158 ECGs):
 | ResNet, single seed (mean of 3) | 0.930 (seed std 0.0004) | 0.830 | 0.754 |
 | **ResNet, 3-seed ensemble** | **0.935 (0.927-0.941)** | 0.839 | 0.758 |
 
-Per-class AUROC: NORM 0.954, MI 0.938, STTC 0.941, CD 0.930, HYP 0.910. This is in line with the
-0.930 reported by [Strodthoff et al.](https://arxiv.org/abs/2004.13701) for a comparable 1D ResNet
-on the same task and splits.
+- **Per-class AUROC:** NORM 0.954, MI 0.938, STTC 0.941, CD 0.930, HYP 0.910.
+- **Sanity check:** in line with the 0.930 reported by
+  [Strodthoff et al.](https://arxiv.org/abs/2004.13701) for a comparable 1D ResNet on the same task
+  and splits.
 
 ### 2. Simulated digitization errors
 
@@ -197,18 +203,25 @@ of each error:
 | Baseline wander | baseline traced from a tilted or creased scan | 0.934 (0.05 mV) | 0.889 (1 mV) |
 | White noise | small, independent tracing errors | 0.935 (30 dB SNR) | 0.908 (0 dB) |
 
-The figure below shows every severity level. Each panel is one error family; points are the
-ensemble's macro AUROC with a 95% interval on its change from clean signals (dashed line), and grey
-lines are the individual seeds.
+**Every severity level.** How to read it:
+
+- each panel is one error family, with severity on the horizontal axis;
+- points are the ensemble's macro AUROC, with a 95% interval on its change from clean signals
+  (dashed line);
+- grey lines are the individual seeds.
 
 ![Macro AUROC under each simulated error](docs/figures/simulated_errors_auroc_by_family.png)
 
-The next figure places all conditions on the SNR axis. Each point is one error at one severity;
-the horizontal position is the SNR of the distorted signals and the vertical position is the
-change in macro AUROC. If SNR predicted diagnostic harm, the points would form a single curve.
-They do not:
+**All conditions on the SNR axis.** How to read it:
+
+- each point is one error at one severity, coloured by error family;
+- horizontal position is the SNR of the distorted signals, vertical position the change in macro
+  AUROC;
+- if SNR predicted diagnostic harm, the points would form a single curve. They do not.
 
 ![Change in macro AUROC against SNR, simulated errors](docs/figures/simulated_errors_auroc_change_vs_snr.png)
+
+Findings:
 
 - **Equal SNR, unequal harm.** At about 6 dB, losing a quarter of each lead costs 0.011 macro
   AUROC, halving the voltage costs 0.074, and a 10 Hz low-pass filter costs 0.172.
@@ -229,11 +242,13 @@ They do not:
 | Standard, printed view | 0.701 (0.687-0.715) | 0.724 (0.704-0.744) |
 | **Layout-aware, printed view** | **0.925 (0.917-0.932)** | **0.928 (0.917-0.939)** |
 
-The layout-aware model is only 0.010 below the full-signal model on the test fold (paired 95% CI
--0.013 to -0.007), and 0.170 above the standard model reading the same printout. The large printout
-loss in part 2 therefore came from **distribution shift**, a model never trained on that input
-format, not from missing information. The layout-aware model's 0.928 on the competition set is the
-ceiling for the real-image evaluation: the score of a perfect digitizer.
+- **Almost no loss from the printout.** The layout-aware model is only 0.010 below the full-signal
+  model on the test fold (paired 95% CI -0.013 to -0.007).
+- **The format, not the information, was the problem.** It scores 0.170 above the standard model
+  reading the same printout, so the large printout loss in part 2 came from **distribution shift**
+  (a model never trained on that input format), not from missing information.
+- **The ceiling for part 4.** Its 0.928 on the competition set is what a perfect digitizer would
+  achieve.
 
 ### 4. Real-image evaluation
 
@@ -253,11 +268,17 @@ Results of the layout-aware model by image type, against its 0.928 on the true s
 | Phone photo of a laptop screen | -13.3 | 0.527 | 0.575 | -0.353 (-0.379 to -0.327) |
 | **All images** | -2.3 | 0.790 | **0.830** | -0.098 (-0.105 to -0.091) |
 
-The figure below shows the same comparison for both models. Each column is one image type; the
-black bar is the model's score on the true signals (the perfect-digitizer ceiling), blue is the
-score on the traces as returned, and orange is the score after baseline correction.
+**Both models by image type.** How to read it:
+
+- top panel is the layout-aware model, bottom panel the standard model;
+- each column is one image type, ordered from clean render through scans to phone photos;
+- the black dash is the model's score on the true signals (the perfect-digitizer ceiling);
+- blue points are the score on the traces as returned, orange after baseline correction;
+- the dotted line marks chance (0.5).
 
 ![Macro AUROC on digitized ECGs, by image type](docs/figures/real_images_auroc_by_type.png)
+
+Findings:
 
 - **Scans are digitized almost losslessly for diagnosis.** The clean render loses nothing, and
   colour and black-and-white scans lose at most 0.012 after baseline correction.
@@ -265,22 +286,27 @@ score on the traces as returned, and orange is the score after baseline correcti
   close to chance (0.5).
 - **One post-processing rule explains much of the loss.** When any traced value exceeds 10 mV,
   ECG-Digitiser linearly rescales the whole ECG into ±1 mV, which destroys the voltage calibration.
-  This affected 1,825 images, almost all of them photos. Those images score 0.532
-  (baseline-corrected); the other 5,960 score 0.882.
+  - It affected 1,825 images, almost all of them photos.
+  - Those images score 0.532 (baseline-corrected); the other 5,960 score 0.882.
 - **Baseline correction is a cheap, consistent gain.** Subtracting each lead's median raises
   accuracy on every image type, by 0.040 overall.
 - **The standard model is far less robust.** On the same traces it loses 0.038 even on the clean
   render and reaches 0.614 overall (baseline-corrected), against 0.773 on true printouts.
 
-The final figure places each image type on the SNR axis of part 2, with the simulated errors in
-grey:
+**Real images on the SNR axis.** How to read it:
+
+- coloured points are the layout-aware model on one image type (blue as traced, orange
+  baseline-corrected), placed on the SNR axis of part 2;
+- vertical position is the change in macro AUROC from the true signal;
+- grey points are the simulated errors, for comparison.
 
 ![Change in macro AUROC against SNR, real and simulated errors](docs/figures/real_images_auroc_change_vs_snr.png)
 
-Real errors broadly follow the simulated trend, but SNR remains a weak guide: phone photos traced
-at -10 to -13 dB lose 0.34-0.40 macro AUROC, while simulated baseline wander at a similar SNR cost
-only 0.046. Real digitization errors are compound (rescaling, drift and tracing errors at once),
-and the combination is far more harmful than any single error of the same SNR.
+- **Real errors broadly follow the simulated trend, but SNR remains a weak guide.** Phone photos
+  traced at -10 to -13 dB lose 0.34-0.40 macro AUROC; simulated baseline wander at a similar SNR
+  costs only 0.046.
+- **Real errors are compound.** Rescaling, drift and tracing errors occur at once, and the
+  combination is far more harmful than any single error of the same SNR.
 
 ## Key takeaways
 
@@ -305,7 +331,7 @@ and the combination is far more harmful than any single error of the same SNR.
 
 ## Reproducing the results
 
-Requires Python 3.11 or newer. PTB-XL is downloaded automatically on first use.
+**Setup** (Python 3.11 or newer; PTB-XL is downloaded automatically on first use):
 
 ```bash
 git clone https://github.com/Ishaanv1905/ecg-digitization-robustness.git
@@ -313,14 +339,13 @@ cd ecg-digitization-robustness
 pip install -e ".[dev]"
 ```
 
-A quick check of the pipeline on a small sample runs on a CPU in a few minutes (its scores are not
-meaningful):
+**Quick check** on a small sample, a few minutes on a CPU (its scores are not meaningful):
 
 ```bash
 python -m ecg_fidelity.train_classifier --limit 200 --epochs 2 --batch-size 64 --out results/smoke
 ```
 
-Each step writes to its own folder in `results/`:
+**Full pipeline.** Each step writes to its own folder in `results/`:
 
 | Step | Command or notebook | Output folder | Run time |
 |---|---|---|---|
@@ -331,10 +356,12 @@ Each step writes to its own folder in `results/`:
 | 4a. Digitization | [notebook 04](notebooks/04_digitize_competition_kaggle.ipynb) | `digitized_images/` | 8.6 h on two T4 GPUs |
 | 4b. Real-image evaluation | `python -m ecg_fidelity.score_digitized` | `digitized_scores/` | 16 min on a CPU |
 
-Steps 3a to 4a need the competition data, which may not be redistributed, so they run as Kaggle
-notebooks with the data attached. Each notebook is self-contained: import it into Kaggle, attach
-the competition data, run it and download its output zip into `results/`. Every command lists its
-options with `--help`.
+- Steps 3a to 4a need the competition data, which may not be redistributed, so they run as
+  self-contained Kaggle notebooks:
+  1. import the notebook into Kaggle and attach the competition data;
+  2. run it;
+  3. download its output zip into `results/`.
+- Every command lists its options with `--help`.
 
 ## Project structure
 
@@ -360,15 +387,13 @@ docs/figures/               figures shown in this README
 tests/                      unit and end-to-end tests on synthetic data
 ```
 
-Development:
+**Development** (GitHub Actions runs the linter and the tests on every push):
 
 ```bash
 pytest                                    # 64 tests, no dataset needed
 ruff check . && ruff format .
 python scripts/build_kaggle_notebook.py   # after changing anything in src/
 ```
-
-GitHub Actions runs the linter and the tests on every push.
 
 ## Future work
 
